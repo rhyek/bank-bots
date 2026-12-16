@@ -7,6 +7,7 @@ import {
   categoryGroup,
   db,
   eq,
+  gte,
   isNull,
   payee,
 } from '@bank-bots/db';
@@ -37,13 +38,24 @@ export type TxRow = {
 const transferAccount = alias(bankAccount, 'transfer_account');
 
 /**
+ * The first day the Unmatched page and its badge look at. Older transactions without a payee are
+ * history no one will go back to fill, so listing them would keep the backlog from ever reaching
+ * zero. It is also where tx-payees' sweep starts.
+ */
+export const NEEDS_PAYEE_SINCE = '2026-01-01';
+
+/**
  * A transaction still waiting for a payee: what the Unmatched page lists and its badge counts.
  *
  * Not a transfer between two of the owner's accounts. That has no payee and never will, so
- * counting it would leave work on the list that cannot be done.
+ * counting it would leave work on the list that cannot be done. Nothing before `NEEDS_PAYEE_SINCE`.
  */
 export function needsPayee() {
-  return and(isNull(bankTx.payeeId), isNull(bankTx.transferBankAccountId));
+  return and(
+    isNull(bankTx.payeeId),
+    isNull(bankTx.transferBankAccountId),
+    gte(bankTx.date, NEEDS_PAYEE_SINCE),
+  );
 }
 
 /**

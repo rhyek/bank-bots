@@ -31,7 +31,7 @@ export async function listPayeeSummariesQuery(): Promise<PayeeSummary[]> {
   return rows.map((row) => ({ ...row, totalCents: Number(row.totalCents) }));
 }
 
-/** Drives the badge on the sidebar's Unmatched item. */
+/** Drives the badge on the sidebar's Unmatched item and the overview's figure. */
 export async function unmatchedCountQuery(): Promise<number> {
   const [row] = await db.select({ total: count() }).from(bankTx).where(needsPayee());
   return row?.total ?? 0;

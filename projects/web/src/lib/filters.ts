@@ -146,7 +146,7 @@ export function spendingSearchSchema(search: Record<string, unknown>): { month: 
 export function transactionsSearchSchema(
   search: Record<string, unknown>,
   /** What an absent/invalid `window` falls back to. `/unmatched` overrides it to 'all', because
-   *  that backlog spans every year and a current-month default would read as "nothing to do". */
+   *  that backlog spans every month since 2026-01-01 and a current-month default would read as "nothing to do". */
   defaultWindow: TimeWindow = 'this-month',
 ): TransactionsSearch {
   const window = TIME_WINDOWS.includes(search.window as TimeWindow)
