@@ -6,6 +6,7 @@ import {
   json,
   jsonb,
   pgTable,
+  primaryKey,
   smallint,
   text,
   timestamp,
@@ -150,6 +151,82 @@ export const bankTx = pgTable(
   ],
 );
 
+// What a bank's own history pages say about a movement that its statement describes only by a
+// reference — first BAC's "Histórico transaccional" (who a transfer went to or came from, their bank
+// and account, the owner's note). One row per history entry, written by scrape-txs, replicated to
+// tx-payees. It joins to `bank_tx` by evidence (account + reference + amount + a date window; see
+// `detail-join.ts`), never by a stored FK: either side can be scraped first, and a later row can make
+// a join ambiguous. Design: docs/superpowers/specs/2026-12-15-bank-tx-detail-design.md.
+export const bankTxDetail = pgTable(
+  'bank_tx_detail',
+  {
+    id: uuid().primaryKey().$defaultFn(uuidv7),
+    bankAccountId: uuid('bank_account_id')
+      .notNull()
+      .references(() => bankAccount.id),
+    /** Which history page/type the entry came from: 'bac-transfers' | 'bac-international-transfers'. */
+    source: text().notNull(),
+    /** The bank's reference; for `bac-transfers` it equals the statement row's `doc_no`. */
+    reference: text().notNull(),
+    /** 'out' | 'in'. */
+    direction: text().notNull(),
+    /** The date the bank lists for the entry (send date; the statement may post it days later). */
+    date: date({ mode: 'string' }).notNull(),
+    occurredAt: timestamp('occurred_at', { withTimezone: true, mode: 'string' }),
+    /** The account-side amount, signed like `bank_tx.amount_cents` (negative out, positive in). */
+    amountCents: bigint('amount_cents', { mode: 'number' }).notNull(),
+    status: text(),
+    transferType: text('transfer_type'),
+    counterpartyName: text('counterparty_name'),
+    counterpartyBank: text('counterparty_bank'),
+    /** As the bank printed it. Null until the detail page is read. */
+    counterpartyAccount: text('counterparty_account'),
+    /** Canonical identity (`account-identity.ts`); what matching compares. Null when unsure. */
+    counterpartyAccountId: text('counterparty_account_id'),
+    memo: text(),
+    /** Every label/value the list row and the detail page showed. */
+    data: jsonb().notNull().default({}),
+    /** Hash of the fields matching uses; changes only when that evidence does. */
+    evidenceHash: text('evidence_hash').notNull(),
+    detailFetchedAt: timestamp('detail_fetched_at', { withTimezone: true, mode: 'string' }),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    // Two transfers that reuse a reference differ in date or amount; a re-read lands on its own row.
+    uniqueIndex('bank_tx_detail_unique_cols').on(
+      table.bankAccountId,
+      table.source,
+      table.reference,
+      table.date,
+      table.amountCents,
+    ),
+    index('bank_tx_detail_account_reference_idx').on(table.bankAccountId, table.reference),
+  ],
+);
+
+// How far back each account's history page has been read completely, per source. Not replicated
+// (no `id`, so it must never get the replica_notify trigger, which reads NEW.id).
+export const bankTxDetailRead = pgTable(
+  'bank_tx_detail_read',
+  {
+    bankAccountId: uuid('bank_account_id')
+      .notNull()
+      .references(() => bankAccount.id),
+    source: text().notNull(),
+    /** The end date of the last complete read. */
+    lastCompleteDate: date('last_complete_date', { mode: 'string' }).notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.bankAccountId, table.source] })],
+);
+
 // Merchant patterns used by the tx-payees app's payee-resolver module to match an unmapped
 // transaction to a payee + category. A rule only decides WHERE to look: the answer comes from the most recent
 // already-mapped transaction whose description matches the pattern, never from the rule itself
@@ -192,9 +269,15 @@ export const matcherResult = pgTable(
       .notNull()
       .references(() => bankTx.id, { onDelete: 'cascade' }),
     /**
-     * 'exact' | 'rule' | 'ai' | 'none' for a payee decision, or 'location' for a transaction's
-     * location lookup (`data` = { purchaseDate, rule, country, location, final }). Anything reading
-     * payee verdicts must filter on type.
+     * 'exact' | 'rule' | 'ai' | 'none' for a payee decision; 'counterparty' (payee from a transfer's
+     * bank detail), 'payee-category' (the payee's last category, copied), 'ai-category' (category-only
+     * AI pass, when the payee has none), 'category-none' (that pass
+     * declined), 'evidence' (re-examined with new bank detail, nothing changed); 'transfer'; 'claude'
+     * (the daily scheduled task's high-certainty assignment, `data` = { reasoning, evidence, … };
+     * counts as set by hand); or
+     * 'location' for a transaction's location lookup (`data` = { purchaseDate, rule, country,
+     * location, final }). Automated verdicts record `data.evidenceHash` (the joined
+     * `bank_tx_detail.evidence_hash`, or null). Anything reading payee verdicts must filter on type.
      */
     type: text().notNull(),
     payeeId: text('payee_id').references(() => payee.id),

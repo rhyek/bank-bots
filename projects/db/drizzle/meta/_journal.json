@@ -134,6 +134,13 @@
       "when": 1791907194670,
       "tag": "0018_revoke_api_role_grants",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1797386984380,
+      "tag": "0019_bank_tx_detail",
+      "breakpoints": true
     }
   ]
 }

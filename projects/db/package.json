@@ -10,11 +10,11 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --import @swc-node/register/esm-register --test --test-isolation=none 'src/**/*.test.ts'",
+    "test": "node --import @oxc-node/core/register --test --test-isolation=none 'src/**/*.test.ts' 'src/**/*.spec.ts'",
     "db:pull": "drizzle-kit pull",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
-    "db:seed:test": "node --import @swc-node/register/esm-register seed/seed-test.ts"
+    "db:seed:test": "node --import @oxc-node/core/register seed/seed-test.ts"
   },
   "dependencies": {
     "drizzle-orm": "^0.45.2",
@@ -22,11 +22,10 @@
     "uuid": "^14.0.1"
   },
   "devDependencies": {
-    "@swc-node/register": "^1.11.1",
-    "@swc/core": "^1.15.43",
+    "@oxc-node/core": "^1.0.1",
     "@types/node": "^26.1.1",
     "@types/pg": "^8.20.0",
     "drizzle-kit": "^0.31.10",
-    "typescript": "~6.0.3"
+    "typescript": "~7.0.2"
   }
 }

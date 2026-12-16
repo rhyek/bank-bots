@@ -1,8 +1,8 @@
 // Writes the rows in ./test-data.ts into the TEST database.
 //
-// devtooie runs it from the `db` service's `afterReady` when the database is `fresh`
-// (devtooie.config.ts): the first time the service starts, and after a destroy or
-//   pnpm devtooie --mode test infra up --reset db
+// stackctl runs it from the `db` service's `afterReady` when the database is `fresh`
+// (stackctl.config.ts): the first time the service starts, and after a destroy or
+//   pnpm stackctl --profile test infra up --reset db
 // which is the way to get these rows back once something has changed them.
 //
 // It only adds rows, and it expects the database the migrations have just built. Run against one
@@ -16,12 +16,12 @@ import {
   transactions,
 } from './test-data';
 
-// Invented transactions have no business anywhere else: only test mode, only a local database.
+// Invented transactions have no business anywhere else: only the test profile, only a local database.
 const url = new URL(process.env.DATABASE_URL ?? 'postgres://unset');
-if (process.env.DEVTOOIE_MODE !== 'test' || !['localhost', '127.0.0.1'].includes(url.hostname)) {
+if (process.env.STACKCTL_PROFILE !== 'test' || !['localhost', '127.0.0.1'].includes(url.hostname)) {
   throw new Error(
-    `refusing to seed: these are invented rows, for test mode and a local database only ` +
-      `(DEVTOOIE_MODE=${process.env.DEVTOOIE_MODE ?? 'unset'}, database host ${url.hostname}).`,
+    `refusing to seed: these are invented rows, for the test profile and a local database only ` +
+      `(STACKCTL_PROFILE=${process.env.STACKCTL_PROFILE ?? 'unset'}, database host ${url.hostname}).`,
   );
 }
 
