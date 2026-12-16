@@ -1,4 +1,6 @@
+import { detailEvidenceHash } from '@bank-bots/db';
 import Database from 'better-sqlite3';
+import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import type { ReplicaDb } from '~/replica-db/replica-db.service';
 import * as schema from '~/replica-db/replica-schema';
@@ -68,11 +70,66 @@ export function addResult(
   bankTxId: string,
   type: string,
   data: unknown = null,
+  row: { payeeId?: string | null; categoryId?: string | null; sourceTxId?: string | null } = {},
 ): string {
   const id = nextId('result');
   replica.db
     .insert(schema.matcherResult)
-    .values({ id, bankTxId, type, data, createdAt: STAMP, updatedAt: STAMP })
+    .values({ id, bankTxId, type, data, ...row, createdAt: STAMP, updatedAt: STAMP })
     .run();
   return id;
+}
+
+/**
+ * A `bank_tx_detail` row. Its evidence hash is derived from the evidence fields with the real
+ * function, so a test that changes the evidence changes the hash the way the scraper would.
+ */
+export function addDetail(
+  replica: ReplicaDb,
+  opts: Partial<typeof schema.bankTxDetail.$inferInsert> & {
+    bankAccountId: string;
+    reference: string;
+    date: string;
+    amountCents: number;
+  },
+): string {
+  const id = nextId('detail');
+  const row = {
+    id,
+    source: 'bac-transfers',
+    direction: opts.amountCents < 0 ? 'out' : 'in',
+    transferType: null,
+    counterpartyName: null,
+    counterpartyBank: null,
+    counterpartyAccountId: null,
+    memo: null,
+    detailFetchedAt: STAMP,
+    createdAt: STAMP,
+    updatedAt: STAMP,
+    ...opts,
+  };
+  replica.db
+    .insert(schema.bankTxDetail)
+    .values({ ...row, evidenceHash: opts.evidenceHash ?? detailEvidenceHash(row) })
+    .run();
+  return id;
+}
+
+/** Change a detail's evidence (as a detail page read would), recomputing its hash. */
+export function updateDetail(
+  replica: ReplicaDb,
+  id: string,
+  patch: Partial<typeof schema.bankTxDetail.$inferInsert>,
+) {
+  const current = replica.db
+    .select()
+    .from(schema.bankTxDetail)
+    .where(eq(schema.bankTxDetail.id, id))
+    .get()!;
+  const next = { ...current, ...patch };
+  replica.db
+    .update(schema.bankTxDetail)
+    .set({ ...patch, evidenceHash: detailEvidenceHash(next) })
+    .where(eq(schema.bankTxDetail.id, id))
+    .run();
 }

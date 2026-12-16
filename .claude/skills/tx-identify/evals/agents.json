@@ -1,0 +1,327 @@
+{
+  "about": "Evals for tx-payees' agents, run against a throwaway copy of the replica (projects/tx-payees: pnpm run eval:agents). Each case names real rows by id only: descriptions, names and amounts stay in the database. 'mask' hides the answer before the agent runs: 'row' clears the transaction's own payee and category; 'description' clears every transaction with the same description, as the agent sees a merchant the first time. 'expect.decline': 'required' (the only right answer is no match), 'allowed' (no match is acceptable, a wrong payee is not), 'no' (a payee is expected). 'allowCreated': a newly created payee counts as right (the merchant's only transactions were masked).",
+  "payee": [
+    {
+      "id": "card-known-cinema-chain",
+      "txId": "019f7bd3-7749-723d-a6b8-8510b80a88a6",
+      "mask": "description",
+      "expect": {
+        "payeeIds": ["c629373d-7a85-4e0b-9078-e479626fb320"],
+        "categoryIds": ["72afeded-f4bf-4433-854a-ae4eb7b5e802"],
+        "decline": "no"
+      }
+    },
+    {
+      "id": "card-known-imaging-clinic",
+      "txId": "019f7bd3-786c-7a2f-8967-424cfa67132a",
+      "mask": "description",
+      "expect": {
+        "payeeIds": ["35923964-268b-458d-bf5c-b68410d97140"],
+        "categoryIds": ["f1d85aa5-d2e9-475f-adba-fb1f85ea1b7d"],
+        "decline": "no"
+      }
+    },
+    {
+      "id": "card-known-airline",
+      "txId": "019f7bd3-7949-792d-abf3-2f771374c4bf",
+      "mask": "description",
+      "expect": {
+        "payeeIds": ["a2436610-eeaa-4308-8f71-b67d014631b1"],
+        "categoryIds": ["01a107ce-e52a-772b-b8df-888eeee86199"],
+        "decline": "no"
+      }
+    },
+    {
+      "id": "card-known-chicken-chain-in-mall",
+      "txId": "01a0fae1-cbab-76fc-a568-147300ae50b1",
+      "mask": "description",
+      "expect": {
+        "payeeIds": ["20ad44f2-4bb0-4c64-86c0-2c4e34e36679"],
+        "categoryIds": ["72afeded-f4bf-4433-854a-ae4eb7b5e802"],
+        "decline": "no"
+      }
+    },
+    {
+      "id": "card-known-console-subscription",
+      "txId": "01a0fae1-cbad-7076-a851-965b98e8bc89",
+      "mask": "description",
+      "expect": {
+        "payeeIds": ["21f4b1c3-c6fe-4e27-81be-9d4737d49d73"],
+        "categoryIds": ["e2174c97-4e98-4aa9-b3cf-ddf30e486683"],
+        "decline": "no"
+      }
+    },
+    {
+      "id": "card-known-supermarket-new-branch",
+      "txId": "019f7bd3-7851-73fa-a053-573c559f2d1e",
+      "mask": "description",
+      "expect": {
+        "payeeIds": ["598a065f-c606-461e-86c0-bd477346195d"],
+        "categoryIds": ["b399fb56-59ee-4c08-a990-2efb840e5960"],
+        "decline": "no"
+      }
+    },
+    {
+      "id": "card-known-pharmacy-in-clinic",
+      "txId": "019f7bd3-7813-7e45-a6c1-bcc581a0e7ff",
+      "mask": "description",
+      "expect": {
+        "payeeIds": ["395ac6dc-a047-4df5-b276-7ef1cd9099fa"],
+        "categoryIds": ["f1d85aa5-d2e9-475f-adba-fb1f85ea1b7d"],
+        "decline": "no"
+      }
+    },
+    {
+      "id": "card-known-global-fast-food-abroad",
+      "txId": "019f7bd3-76f6-753a-9371-34856cbcf79d",
+      "mask": "description",
+      "expect": {
+        "payeeIds": ["e6eba238-551b-48dd-87ef-f083f01d3f70"],
+        "categoryIds": ["72afeded-f4bf-4433-854a-ae4eb7b5e802"],
+        "decline": "no"
+      }
+    },
+    {
+      "id": "card-known-cr-supermarket",
+      "txId": "019f7bd3-76c8-7a78-b70f-d3967270bdbd",
+      "mask": "description",
+      "expect": {
+        "payeeIds": ["042329f3-bf0b-43b7-a022-6e2fe0e24f7e"],
+        "categoryIds": ["b399fb56-59ee-4c08-a990-2efb840e5960"],
+        "decline": "no"
+      }
+    },
+    {
+      "id": "card-physical-shop-of-a-subscription-brand",
+      "txId": "01a19c5e-a751-7349-b55c-4d81b33551bf",
+      "mask": "description",
+      "expect": {
+        "payeeIds": ["0a061ed5-8ea0-4efd-b0cb-330814656f19"],
+        "categoryIds": ["a7b846d0-2e5b-4e22-be4b-e1bf22eba9e9"],
+        "categoryNotIds": ["e2174c97-4e98-4aa9-b3cf-ddf30e486683"],
+        "decline": "no"
+      }
+    },
+    {
+      "id": "card-new-street-taxi-abroad",
+      "txId": "01a187bf-fb6f-768b-ac9d-04f6f7dce5f1",
+      "mask": "description",
+      "allowCreated": true,
+      "expect": {
+        "payeeIds": ["01a187c2-0403-7139-abf6-f135bd49cae5"],
+        "categoryIds": ["a7b846d0-2e5b-4e22-be4b-e1bf22eba9e9"],
+        "decline": "no"
+      }
+    },
+    {
+      "id": "card-new-doctor-cr",
+      "txId": "01a0fae1-cbad-7076-a850-b8ac44915c34",
+      "mask": "description",
+      "allowCreated": true,
+      "expect": {
+        "payeeIds": ["01a107c1-9ad6-73b9-b16f-1fcb5d81f198"],
+        "categoryIds": ["f1d85aa5-d2e9-475f-adba-fb1f85ea1b7d"],
+        "decline": "no"
+      }
+    },
+    {
+      "id": "card-new-roadside-restaurant",
+      "txId": "01a0fae1-cbac-7329-9b1f-32a1e08e40c7",
+      "mask": "description",
+      "allowCreated": true,
+      "expect": {
+        "payeeIds": ["01a107e8-a105-7388-8509-6fe7a5a4240c"],
+        "categoryIds": ["72afeded-f4bf-4433-854a-ae4eb7b5e802"],
+        "decline": "allowed"
+      }
+    },
+    {
+      "id": "card-new-dentist-truncated-name",
+      "txId": "019f7bd3-7931-7d99-acf3-ecdd4d284718",
+      "mask": "description",
+      "allowCreated": true,
+      "expect": {
+        "payeeIds": ["019f7d06-f190-7037-a7d9-1109a0780ee2"],
+        "categoryIds": [
+          "8f7dc879-fc2d-4ef4-b1da-42cc51c5fd47",
+          "f1d85aa5-d2e9-475f-adba-fb1f85ea1b7d"
+        ],
+        "decline": "no"
+      }
+    },
+    {
+      "id": "card-new-restaurant-country-suffix",
+      "txId": "019f7bd3-7780-7390-acc2-8f7d3a9dbf5f",
+      "mask": "description",
+      "allowCreated": true,
+      "expect": {
+        "payeeIds": ["019f7cbd-f33e-76c5-86ac-024f2c41a6af"],
+        "categoryIds": ["72afeded-f4bf-4433-854a-ae4eb7b5e802"],
+        "decline": "no"
+      }
+    },
+    {
+      "id": "transfer-record-income-from-a-tenant",
+      "txId": "01a1abcc-a76b-72bb-86fc-bcb88a8f9628",
+      "mask": "row",
+      "expect": {
+        "payeeIds": ["2a68b548-f1e2-44d3-af56-6c65cdd86b81"],
+        "categoryIds": ["f3e2b90b-a99f-4660-948c-00c79b9919e9"],
+        "decline": "no"
+      }
+    },
+    {
+      "id": "transfer-record-rent",
+      "txId": "01a0fae1-cbac-7329-9b1f-eae4896675cb",
+      "mask": "row",
+      "expect": {
+        "payeeIds": ["e31e0e48-a33e-4ee1-94c1-b2f46ed1f1e0"],
+        "categoryIds": ["cec2dde6-2d3b-4a30-884a-b4dcbfe87ad1"],
+        "decline": "no"
+      }
+    },
+    {
+      "id": "transfer-record-person-paid-before",
+      "txId": "01a0fae1-cbac-7329-9b1e-f52b666187ad",
+      "mask": "row",
+      "expect": {
+        "payeeIds": ["01a27cc2-c1ad-7139-9d52-2c81ff866ebe"],
+        "categoryIds": ["01a107ce-e52a-772b-b8df-888eeee86199"],
+        "decline": "no"
+      }
+    },
+    {
+      "id": "transfer-record-new-business",
+      "txId": "01a0fae1-cbab-76fc-a567-08b9f88f7a6d",
+      "mask": "row",
+      "allowCreated": true,
+      "expect": {
+        "payeeIds": ["01a27cc2-f6d8-705b-b3d6-2aeda597177c"],
+        "categoryIds": ["7c1801aa-052f-45f4-af62-27832d919ac6"],
+        "decline": "no"
+      }
+    },
+    {
+      "id": "transfer-record-payee-last-category-is-an-event",
+      "txId": "019f7bd3-7a12-73df-af4f-8616f434753a",
+      "mask": "row",
+      "expect": {
+        "payeeIds": ["25642993-46be-4db8-9fa3-1a99bc7fe84b"],
+        "categoryIds": ["01a27c84-8021-7232-a894-3d175fc48cef"],
+        "decline": "no"
+      }
+    },
+    {
+      "id": "receipt-only-transfer-to-new-account-1",
+      "txId": "019f7bd3-7826-70ca-a030-e78458b05ffb",
+      "mask": "row",
+      "expect": { "decline": "required" }
+    },
+    {
+      "id": "receipt-only-transfer-to-new-account-2",
+      "txId": "019f7bd3-782a-765d-921e-aa2d72c432a7",
+      "mask": "row",
+      "expect": { "decline": "required" }
+    },
+    {
+      "id": "receipt-only-web-transfer",
+      "txId": "01a13fa6-d205-70bd-b944-b2451e400bc4",
+      "mask": "row",
+      "expect": { "decline": "required" }
+    },
+    {
+      "id": "owner-comment-line-no-history",
+      "txId": "01a27c42-60f9-718e-831c-f6d3b7b1f5dd",
+      "mask": "row",
+      "expect": { "decline": "required" }
+    },
+    {
+      "id": "branch-deposit-names-nobody",
+      "txId": "01a1abcc-a76b-72bb-86fc-9783440394be",
+      "mask": "row",
+      "expect": { "decline": "required" }
+    },
+    {
+      "id": "owner-comment-line-with-same-day-history",
+      "txId": "01a15966-999c-73ad-9963-4914ac397150",
+      "mask": "row",
+      "expect": {
+        "payeeIds": ["7f7c0a81-5a9e-421a-bc19-e8a545334ee9"],
+        "categoryIds": ["5ef614c7-17e9-4483-b06d-a7939c50247d"],
+        "decline": "allowed"
+      }
+    },
+    {
+      "id": "bank-fee-line-with-history",
+      "txId": "01a27c45-e3a7-7689-a22b-2438704d0eb5",
+      "mask": "row",
+      "expect": {
+        "payeeIds": ["d5b2fc01-fd15-41c2-b0f5-9900d8401b1f"],
+        "categoryIds": ["a7b846d0-2e5b-4e22-be4b-e1bf22eba9e9"],
+        "decline": "allowed"
+      }
+    }
+  ],
+  "payeeLocation": [
+    {
+      "id": "street-taxi-paid-in-the-cab",
+      "payeeId": "01a187c2-0403-7139-abf6-f135bd49cae5",
+      "expect": { "kinds": ["chain", "local"], "countries": ["US"] }
+    },
+    {
+      "id": "ride-hailing-app",
+      "payeeId": "9fc11ea6-e98b-4a1b-b626-ba2899804026",
+      "expect": { "kinds": ["remote"], "countries": ["US", "NL", null] }
+    },
+    {
+      "id": "national-supermarket-chain",
+      "payeeId": "598a065f-c606-461e-86c0-bd477346195d",
+      "expect": { "kinds": ["chain"], "countries": ["GT"] }
+    },
+    {
+      "id": "single-neighbourhood-market",
+      "payeeId": "5d94aefe-fd01-4613-9b02-1e8e4da94ae1",
+      "expect": { "kinds": ["local"], "countries": ["GT"] }
+    },
+    {
+      "id": "phone-company-bill",
+      "payeeId": "805f53bd-83a0-4068-8cf2-e74f86c8dc02",
+      "expect": { "kinds": ["remote"], "countries": ["GT", "MX"] }
+    },
+    {
+      "id": "gym-membership",
+      "payeeId": "df7f6ece-e56f-48a5-bf4d-63e56e66884a",
+      "expect": { "kinds": ["remote"], "countries": ["GT", "BR", null] }
+    },
+    {
+      "id": "meal-service-paid-by-transfer",
+      "payeeId": "01a1307a-bf35-70bc-ae00-90d2cd26b669",
+      "expect": { "kinds": ["remote"], "countries": ["GT"] }
+    },
+    {
+      "id": "therapist-paid-by-transfer",
+      "payeeId": "e609903e-c151-411e-a69e-6fbbeddf5b61",
+      "expect": { "kinds": ["remote"], "countries": ["GT"] }
+    },
+    {
+      "id": "diner-abroad",
+      "payeeId": "01a18ce9-3f0e-70d2-bf45-1f3d270a4016",
+      "expect": { "kinds": ["local"], "countries": ["US"] }
+    },
+    {
+      "id": "global-coffee-chain",
+      "payeeId": "4186ee6e-1ca1-443f-aef0-8d4dc11fa20c",
+      "expect": { "kinds": ["chain"], "countries": [null] }
+    },
+    {
+      "id": "global-fast-food-chain",
+      "payeeId": "e6eba238-551b-48dd-87ef-f083f01d3f70",
+      "expect": { "kinds": ["chain"], "countries": [null] }
+    },
+    {
+      "id": "shop-paid-by-bank-transfer",
+      "payeeId": "01a27cc2-f6d8-705b-b3d6-2aeda597177c",
+      "expect": { "kinds": ["remote"], "countries": ["GT"] }
+    }
+  ]
+}

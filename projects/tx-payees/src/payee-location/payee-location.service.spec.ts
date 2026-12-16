@@ -9,7 +9,10 @@ import {
   type PayeeLocationInput,
 } from '~/payee-location/payee-location-matcher';
 import type { PayeeLocationWriter } from '~/payee-location/payee-location-writer';
-import { PayeeLocationService } from '~/payee-location/payee-location.service';
+import {
+  privateIndividualAnswer,
+  PayeeLocationService,
+} from '~/payee-location/payee-location.service';
 import type { ReplicaDb } from '~/replica-db/replica-db.service';
 import { payee } from '~/replica-db/replica-schema';
 import { addPayee, addTx, makeReplica } from '~/testing/replica';
@@ -93,6 +96,41 @@ test('resolve: only for a payee whose kind is NULL — "unknown" is an answer to
   await service.resolve(id, trigger('tx'));
   await service.resolve(id, trigger('tx'));
   assert.equal(matcher.inputs.length, 1);
+});
+
+test('resolve: a private individual paid by a Guatemalan transfer is remote in GT, unasked', async () => {
+  const id = addPayee(replica, 'Maria Ejemplo');
+  const description = 'TF:ACH PERSONAS 900000101';
+  const tx = addTx(replica, description, { payeeId: id, date: '2026-07-10' });
+
+  const out = await service.resolve(id, {
+    ...trigger(tx),
+    description,
+    privateCounterparty: true,
+  });
+
+  assert.equal(matcher.inputs.length, 0, 'no agent, so no web search for the person');
+  assert.equal(out!.kind, 'remote');
+  assert.equal(out!.country, 'GT');
+  assert.deepEqual(recorded, [
+    { payeeId: id, answer: privateIndividualAnswer(description), triggerTxId: tx },
+  ]);
+});
+
+test('resolve: a private individual whose transfer line names no country stays unknown', async () => {
+  const id = addPayee(replica, 'Pedro Ejemplo');
+  const description = 'TEF A : 900000102';
+  const tx = addTx(replica, description, { payeeId: id, date: '2026-07-10' });
+
+  const out = await service.resolve(id, {
+    ...trigger(tx),
+    description,
+    privateCounterparty: true,
+  });
+
+  assert.equal(matcher.inputs.length, 0);
+  assert.equal(out!.kind, 'unknown');
+  assert.equal(out!.country, null);
 });
 
 test("resolve: shows the matcher the payee's statement lines and how their place fields spread", async () => {

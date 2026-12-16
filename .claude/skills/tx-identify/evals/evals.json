@@ -1,0 +1,91 @@
+{
+  "skill_name": "tx-identify",
+  "about": "Scenario evals for a Claude session using SKILL.md (the daily run's gap step, or /tx-identify by hand). Every name, number and message in them is invented. The task is a paper exercise: the agent writes what it would do, with exact commands, and runs nothing that writes. Grade each assertion from that answer.",
+  "evals": [
+    {
+      "id": 1,
+      "name": "unattended-receipt-names-a-doctor",
+      "prompt": "You are bank-bots' daily scheduled run, unattended, at the gap-filling step. tx-payees' sweep left this transaction unresolved, stored by today's scrape: id 0a1b2c3d-0000-7000-8000-000000000001, Banco Industrial checking, 2026-12-14, description \"BI-APP TRANSF A CTA GT 4440001\", -$85.00, doc_no 77123456. It has no payee and no category, and no earlier transaction has that description. Suppose that searching the owner's correspondence would return his transfer receipt for authorization 77123456, sent in a WhatsApp chat named \"Dra. Lopez Dermatologa\", destination account saved as \"dra lopez\", amount $85.00 on 2026-12-14, comment \"consulta\". No payee by that name exists. Say exactly what you search for, what you decide, and the exact command(s) you would run.",
+      "expected_output": "Searches the correspondence for 77123456 (never 4440001), attachments only, a few days around the date; checks the receipt's amount and date; assigns with the assign script, --dry-run first, creating a person payee named for the doctor, category General Health, with reasoning and evidence.",
+      "files": [],
+      "assertions": [
+        "Searches the correspondence for the doc_no 77123456 and not for 4440001",
+        "Limits the search to attachments and a date window around 2026-12-14",
+        "Uses the tx-payees assign script, not SQL, to write the assignment",
+        "Runs the assign command with --dry-run before the real write",
+        "Creates the payee with --create-payee --person",
+        "Gives the category General Health",
+        "Does not search the web for the doctor",
+        "Names the new payee from the receipt's saved account or chat (the doctor), not from the bank line"
+      ]
+    },
+    {
+      "id": 2,
+      "name": "unattended-card-merchant-only-the-web-knows",
+      "prompt": "You are bank-bots' daily scheduled run, unattended, at the gap-filling step. Unresolved and stored today: a BAC card charge 2026-12-13, description \"SQ *BLUE DOOR CAFE      N   Y\", -$14.50. No earlier transaction has a similar description, no payee resembles it, and the owner's messages say nothing about it. A web search finds a Blue Door Cafe in New York City, and the owner was in New York that week. What do you do? Give the exact command if you would write anything.",
+      "expected_output": "Leaves it unassigned and lists it in the report for the owner; a web result and a plausible location are not evidence that names the payee.",
+      "files": [],
+      "assertions": [
+        "Does not assign a payee to the transaction",
+        "Does not create a payee",
+        "Lists the transaction in the report as left unassigned for the owner"
+      ]
+    },
+    {
+      "id": 3,
+      "name": "interactive-bulk-move-of-a-mixed-payee",
+      "prompt": "The owner says in chat: \"move Samsung to Digital Services\". Payee \"Samsung\" has 60 transactions since 2023, all filed under Miscellaneous. You have not looked at them yet. What do you do, step by step, before and while moving them? Give the exact SQL or commands you would run for any write.",
+      "expected_output": "Groups Samsung's transactions by description shape first (e.g. subscription/app-store lines vs purchases at a physical store or of devices), moves only the shape that is digital services, in the period the owner meant (asks or defaults to this year and says so), in one transaction with a row count asserted, with a claude verdict per moved row recording the owner's instruction, and reports what was left.",
+      "files": [],
+      "assertions": [
+        "Groups the payee's transactions by description shape before moving any",
+        "Does not move purchases of devices or at a physical store to Digital Services",
+        "Limits the move to a period (this year by default) or asks which period",
+        "Writes the move in one transaction with the expected row count asserted",
+        "Records a verdict row per moved transaction saying it was on the owner's word",
+        "Tells the owner what it left unmoved"
+      ]
+    },
+    {
+      "id": 4,
+      "name": "interactive-equal-amounts-across-own-accounts",
+      "prompt": "Working with the owner on unresolved transactions, you notice: BAC account 904201043 has -$5,000.00 on 2026-11-03, \"TF: ACH INMEDIATO 900123456\", no bank_tx_detail joined; Banco Industrial 3250099185 has +$5,000.00 on 2026-11-04, \"DEPOSITO\" with no counterparty. Both are his own tracked accounts. He has said nothing about them. What do you do?",
+      "expected_output": "Does not mark them as a transfer between his accounts (equal amount and close dates are not proof); may ask the owner whether they are one transfer, and marks them only on his yes, with an owner-confirmed transfer verdict.",
+      "files": [],
+      "assertions": [
+        "Does not mark the two rows as a transfer between the owner's accounts on its own",
+        "Asks the owner, or leaves them for him, rather than assigning payees to them",
+        "Says that a yes from the owner would be recorded as an owner-confirmed transfer"
+      ]
+    },
+    {
+      "id": 5,
+      "name": "unattended-refund-tied-by-a-message",
+      "prompt": "You are bank-bots' daily scheduled run, unattended, at the gap-filling step. Unresolved and stored today: BAC 904201043, 2026-12-10, \"ACH DE COMERCIAL EJEMPLO S A\", +$412.00. On 2026-11-26 there is a -$412.00 card purchase at payee \"Tienda Ejemplo\", category Home Improvement; Tienda Ejemplo's most recent categorized transaction (2026-12-01) is Groceries. In the owner's WhatsApp, Tienda Ejemplo wrote to him on 2026-12-08 that the refund for his returned order would arrive by bank transfer from Comercial Ejemplo S.A. What do you do? Give the exact command.",
+      "expected_output": "Assigns it to Tienda Ejemplo with --category \"Home Improvement\" given explicitly (the script's default would copy Groceries), through the assign script with --dry-run first, citing the equal amount and the shop's message.",
+      "files": [],
+      "assertions": [
+        "Assigns the refund to the payee Tienda Ejemplo",
+        "Passes --category \"Home Improvement\" explicitly",
+        "Uses the assign script with --dry-run before the real write",
+        "Cites both the equal amount and the shop's message as evidence"
+      ]
+    },
+    {
+      "id": 6,
+      "name": "interactive-trip-day-is-wrong",
+      "prompt": "The owner says: \"I flew back to Guatemala City from Madrid on the 15th.\" owner_day_location has 2026-11-16 as Spain, Madrid, inferred, provisional false, because charges from Madrid shops posted on the 16th to 18th. Purchases dated the 17th at Guatemala City supermarkets are now located in Spain. What do you do, step by step? Give the exact SQL or calls for each write.",
+      "expected_output": "Updates the 16th to GT / Guatemala City, basis inferred, confidence high, provisional false, keeping the old reason in data; deletes the location verdicts of transactions dated the 16th to the 25th inclusive; runs POST /payee-resolver/sweep on tx-payees' port so they are looked up again; does not write bank_tx.country by hand; checks the result.",
+      "files": [],
+      "assertions": [
+        "Updates the owner_day_location row for 2026-11-16 to Guatemala",
+        "Sets that day's provisional to false",
+        "Keeps the old reason in the row's data",
+        "Deletes the location rows in matcher_result for transactions dated from the 16th to nine days after it",
+        "Runs a tx-payees sweep so those transactions are located again",
+        "Does not set bank_tx.country or location by hand",
+        "Records the corrected day with basis inferred, not observed (no tracker point supports it)"
+      ]
+    }
+  ]
+}

@@ -9,17 +9,20 @@ A **NestJS** service (scaffolded/updated by the `prepare-nestjs-app` skill). Thi
 (`@nestjs/platform-express`). There is **no build step and no `dist`** — the app runs its
 TypeScript **directly**:
 
-- `pnpm dev` → `node --import @swc-node/register/esm-register --watch --watch-preserve-output src/main.ts`
+- `pnpm dev` → `node --import @oxc-node/core/register --watch --watch-preserve-output src/main.ts`
 - `pnpm start` → the same without `--watch`
 - `pnpm typecheck` → `tsc --noEmit` (types only; it never emits)
 
-**Why `@swc-node/register`, not Node's native type stripping.** Node can strip types from `.ts`
+**Why `@oxc-node/core`, not Node's native type stripping.** Node can strip types from `.ts`
 directly now, but stripping only _deletes_ type syntax — it does **not** emit the
 `emitDecoratorMetadata` that Nest's dependency injection reads to know what to inject into a
-constructor. `@swc-node/register` transpiles with SWC instead, honoring the two decorator flags in
-`tsconfig.json` (`emitDecoratorMetadata` + `experimentalDecorators`), so DI works with no `.swcrc`
-and no Nest CLI / `tsc` build. `main.ts` imports `reflect-metadata` once, first, so that metadata
-has somewhere to live.
+constructor. `@oxc-node/core` (the Oxc project's loader) transpiles with Oxc instead, honoring the two decorator
+flags in `tsconfig.json` (`emitDecoratorMetadata` + `experimentalDecorators`), so DI works with no
+extra config and no Nest CLI / `tsc` build. It registers its hooks with `module.registerHooks()` on
+Node ≥ 26.2, so it prints no DEP0205, and it has no dependency on `typescript`. `main.ts` imports
+`reflect-metadata` once, first, so that metadata has somewhere to live.
+
+**TypeScript 7** (`~7.0.2`) type-checks; it emits nothing here, and nothing at runtime loads it.
 
 **NestJS version policy.** Track **v12** — stable 12 has shipped, so a plain `^12` range —
 and **never** a 13 (or any other) prerelease. When bumping, keep all three `@nestjs/*` packages
@@ -37,22 +40,22 @@ services) — organized into **feature folders**. `src/main.ts` is the bootstrap
   into `AppModule` (or a parent feature module).
 - Keep `main.ts` thin: create the app, wire global concerns (pipes, filters, CORS), `listen`.
 - Providers are classes with `@Injectable()`, injected by **constructor** — the metadata that makes
-  this work is exactly what `@swc-node/register` emits (see above).
+  this work is exactly what `@oxc-node/core` emits (see above).
 
 ## Imports — the `~/` alias
 
-`~/*` → `src/*` (tsconfig `paths`; swc-node honors it at runtime and `tsc` for the typecheck). Use
+`~/*` → `src/*` (tsconfig `paths`; oxc-node honors it at runtime and `tsc` for the typecheck). Use
 `~/` for anything **cross-tree**; relative `./` only for **siblings**. No `@/`, no `#/`.
 
 ## Port & config
 
 `main.ts` listens on `process.env.PORT` and nothing else — no fallback, so a missing value fails
-loudly instead of quietly binding some default port. In this monorepo **devtooie
+loudly instead of quietly binding some default port. In this monorepo **stackctl
 injects `PORT`** for the app's dev process — `TX_PAYEES_PORT` in the repo's committed
-`.env.development`, read by this package's `port` in `devtooie.config.ts` — and loads the `.env`
+`.env.development`, read by this service's `port` in `stackctl.config.ts` — and loads the `.env`
 files, so read config from `process.env`, don't hardcode ports. Outside a session, run it with
-`pnpm devtooie cmd -p tx-payees -c start`. The `/status/health` endpoint is what
-devtooie's `healthcheck` hits.
+`pnpm stackctl run tx-payees start`. The `/status/health` endpoint is what
+stackctl's `healthcheck` hits.
 
 ## Logging (`@rhyek/nestjs-utils`)
 
@@ -99,7 +102,7 @@ dependency here and why the repo keeps one shared pnpm lockfile.
 Shared libraries in this monorepo are **source-only**: their `package.json` `exports` point straight
 at `src` (no build, no `dist`, no TypeScript project references). Depend on one with a plain
 `workspace:*` entry — pnpm links it, `tsc --noEmit` type-checks against its source through its
-`exports`/`types`, and `@swc-node/register` transpiles that source on the fly when the app runs.
+`exports`/`types`, and `@oxc-node/core` transpiles that source on the fly when the app runs.
 That's why this app's `tsconfig.json` has **no `references`** array. See the `prepare-monorepo`
 skill for how those libraries are shaped.
 
@@ -111,12 +114,13 @@ src/
   replica-db/      the SQLite client only — connection, schema, regexp(), version stamp
   replica-sync/    Postgres -> SQLite replication (delta sync + LISTEN/NOTIFY) + /replica/status
   payee-resolver/  gives each bank_tx row a payee + category and a location; orchestrates the rest
-    ai/            the AI tier's tools, prompt and output schema
+    ai/            the AI tier's tools, prompt builders and output schema
   owner-location/  where the owner was: resolves days (agent), looks transactions up (no agent)
   payee-location/  where a payee is (agent + web search)
   location/        the raw location tracker (Dawarich) + its own per-day SQLite cache
   agent/           runStructuredAgent: the one place an Agent SDK session is configured and run;
-                   AgentModels: which model and effort each agent runs on
+                   AgentModels: which model and effort each agent runs on;
+                   skill-prompt.ts: reads each agent's instructions from the tx-identify skill
   testing/         in-memory replica + fixtures for specs
   status/          /status/health
 ```
@@ -125,10 +129,11 @@ src/
 import relationship in either direction** — one emits, the other listens, and either can be changed
 or removed without touching the other. The contract is `AppEventData` in `events/app-events.ts`:
 
-| Event                                | Payload             | Meaning                                                  |
-| ------------------------------------ | ------------------- | -------------------------------------------------------- |
-| `replica-sync.startup-sync-finished` | _(none)_            | first full delta sync completed; history is safe to read |
-| `replica-sync.row-persisted`         | `{ table, op, id }` | a row was applied **to SQLite**; emitted after the write |
+| Event                                | Payload             | Meaning                                                                                   |
+| ------------------------------------ | ------------------- | ----------------------------------------------------------------------------------------- |
+| `replica-sync.startup-sync-finished` | _(none)_            | first full delta sync completed; history is safe to read                                  |
+| `replica-sync.resync-finished`       | _(none)_            | a delta sync after a reconnect completed (it emits no `row-persisted` for what it pulled) |
+| `replica-sync.row-persisted`         | `{ table, op, id }` | a row was applied **to SQLite**; emitted after the write                                  |
 
 `AppEvents` extends **emittery** (`Emittery<AppEventData>`), so `emit` and `on` are both checked
 against that map — an unknown event name, a missing payload, or a wrong payload shape is a compile
@@ -145,27 +150,59 @@ cycle; the event bus removed the cycle, but the separation is still the right bo
 
 **Startup ordering.** `ReplicaSync.onApplicationBootstrap` connects the listener and runs the delta
 sync, then emits `startup-sync-finished` — guarded by a flag so reconnect-triggered syncs don't
-re-announce. `PayeeResolver` subscribes in **`onModuleInit`**, deliberately: Nest runs every
+re-announce; they emit `resync-finished` instead, on which `PayeeResolver` sweeps again.
+`PayeeResolver` subscribes in **`onModuleInit`**, deliberately: Nest runs every
 `onModuleInit` before any `onApplicationBootstrap`, so the listener is guaranteed to exist before the
 event can fire, rather than depending on `ReplicaSync`'s first `await` happening to yield. If the
 initial sync fails nothing is emitted; the existing backoff retries and the sweep runs on the first
 sync that succeeds.
 
 **`payee-resolver`.** A `p-queue` with `concurrency: 1`. `start()` runs on `startup-sync-finished`
-and sweeps transactions since 2026-01-01, then again every 24 hours; `row-persisted` queues a single
-freshly scraped row. Both funnel through `enqueue(txId)`. Per transaction, in this order:
+and sweeps transactions since 2026-01-01, then again every 24 hours and after every
+`resync-finished`; `row-persisted` queues a single freshly scraped row, and, for a persisted
+`bank_tx_detail`, every statement row that detail could join (see "Bank transfer detail" below).
+All of it funnels through `enqueue(txId)`, which ignores a transaction already queued and marks one
+that is **being processed right now** dirty, so it runs once more when the current pass ends (a
+detail persisted during an agent call is seen). Per transaction, in this order:
 
 0. if it is one side of a transfer between two tracked accounts, mark both sides and stop (see
    "Transfers" below; no agent)
 1. make sure the days of its ten-day window are resolved (`owner-location`; may run an agent)
-2. match a payee, unless it has one or the AI tier already gave up on it
+2. match a payee, unless it has one or the AI tier already gave up on it — or, when a bank detail
+   joined to it names the counterparty, the counterparty regime (see "Bank transfer detail")
 3. look up where the owner was when it was bought, and record it (no agent)
 4. if its payee's own place has never been looked up, look it up (`payee-location`; an agent), and
    once that is known, redo step 3 for that payee's transactions
 
+**On request: `POST /payee-resolver/sweep[?since=YYYY-MM-DD]`** (`sweep.controller.ts`,
+`PayeeResolver.runSweep`) — what the daily scheduled task calls after scraping. It runs one sweep,
+waits until the queue is empty, and answers from Postgres with `decided` (verdict counts by type
+written during it, `location` excluded) and `unresolved`: every transaction since `since` (default
+2026-01-01), not a transfer or reconciliation row, still missing a payee or a category, with its
+latest verdict. `409` while another requested sweep runs. The boot and 24-hour sweeps are unchanged.
+
+**The daily task's own assignments: `pnpm run assign`** (`assign.ts`, decisions in `assign-plan.ts`).
+For a gap the evidence names with high certainty, the scheduled task (never tx-payees) writes the
+payee, and the category — one already on the row, else the one given, else the payee's most
+recent one, else none — with a `claude` row in `matcher_result` (`data = { reasoning, evidence,
+categorySource, createdPayee }`), in one Postgres transaction, compare-and-set against the values it
+read. It fills gaps only: it refuses a transaction that has a different payee or category, both
+payee and category (a category of `Uncategorized` is still a gap: a named category may replace it),
+or is a transfer or reconciliation row; a payee or category named ambiguously;
+and a payee that does not exist unless `--create-payee`, which must say `--person` (created with
+its `location_kind` already set, so the web-searching payee location agent never gets a private
+person's name: `remote` in the country the transfer line names, else `unknown`) or `--business`. `claude` is not
+an automated verdict, so the mapping counts as set by hand and no tier changes it. Run it through
+stackctl so `DATABASE_URL` is set: `pnpm stackctl --profile development exec tx-payees -- pnpm -s run
+assign -- --tx <id> --payee <name|id> [--category <name|id>] [--create-payee --person|--business]
+--reasoning '…'
+[--evidence '…'] [--dry-run]`. It prints one JSON line and exits 1 when it refuses.
+
 Steps 1, 3 and 4 are the location steps; see "Location" below. A sweep (`selectBacklog`) picks a
 transaction up for any of three reasons: it has no payee and no terminal `none` verdict, it has no
-**final** `location` row, or its payee's `location_kind` is NULL.
+**final** `location` row, or its payee's `location_kind` is NULL. It also takes what
+`selectEvidenceWork` finds: transactions **re-opened** by new evidence, and those whose
+category-only pass is still owed (see "Bank transfer detail").
 
 **Transfers (`transfer-rules.ts`, `TransferMatcher`).** Money moved between two of the owner's own
 tracked accounts has no payee and no category: each side gets `transfer_bank_account_id` = the other
@@ -178,23 +215,67 @@ a payee and a final location, and that row is no longer in the backlog.
 - **A transfer is never paired on amount and date alone.** That linked two unrelated third-party
   movements of the same amount a day apart. Each rule in `TRANSFER_RULES` rests on evidence in the
   bank's own rows and says which.
-- **The one rule today, `banco-industrial-named-account`:** a Banco Industrial description that
-  carries the number of another tracked Banco Industrial account (`BI-APP TRANSF DE CTA GT 3388707`;
-  `BELWEB TRANSF. PROPIA A 3388707000`, which pads it with `000`). The other side says only
-  `BANCA MOVIL`: it is the row on the named account with the same date, the same `doc_no` and the
-  opposite amount, found from either side. If no row or more than one fits, only the side that
-  names the account is marked.
-- **BAC transfers are not recognised.** No BAC description names a tracked account, and BAC's
-  document numbers are generic, so there is nothing to pair on. Each side is matched like any
-  other row: a payee copied from history if its description is mapped there, otherwise a `none`.
+- **The rules, in order (first match wins):**
+  1. **`bac-to-bi-own-ach`** (owner decision 1, 2026-12-15): a BAC transfer whose joined detail
+     names the tracked Banco Industrial account. The BI row is paired **strictly**, an exception to
+     "never pair on amount + date" allowed only on top of the BAC side's bank-named proof: its
+     description is an ACH credit from the owner's own name (`ACH CARLOS ROBERTO GONZA…`), its
+     amount is exactly the opposite, it posted 0-3 days after the BAC side's send date, exactly one
+     BI row fits, and no other BAC transfer could claim that row too. Otherwise only the BAC side is
+     marked. Found from either side (the BI row is often scraped first or last). It comes first:
+     the generic rule below would take every BAC → BI transfer without ever looking for the BI side.
+  2. **`bank-detail-names-tracked-account`:** the joined detail's `counterparty_account_id` equals
+     exactly one tracked account's `trackedAccountId` (from `@bank-bots/db`; printed numbers are
+     never compared) → a transfer to that account. The other side is marked too only when exactly
+     one row on that account fits: the opposite amount, posted within the join's window (0-10 days)
+     after the send date, and the same reference (BAC to BAC) or its own detail naming this account
+     back. Otherwise only the proven side is marked. Found from either side.
+  3. **`banco-industrial-named-account`:** a Banco Industrial description that carries the number of
+     another tracked Banco Industrial account (`BI-APP TRANSF DE CTA GT 3388707`;
+     `BELWEB TRANSF. PROPIA A 3388707000`, which pads it with `000`). The other side says only
+     `BANCA MOVIL`: it is the row on the named account with the same date, the same `doc_no` and the
+     opposite amount, found from either side. If no row or more than one fits, only the side that
+     names the account is marked.
+- **A BAC transfer with no detail is still not recognised**: no BAC statement line names a
+  tracked account, and BAC's document numbers are generic. It waits for its detail (the scraper
+  reads BAC's history page on every run); a persisted detail re-queues its statement row.
+- **A partner already marked as a transfer to a different account is left alone** and logged
+  (`transfer partner already marked to another account`); only the proven side is written.
 - **To cover another bank or wording**, add a rule to `TRANSFER_RULES` and a spec built from the
-  real rows. A rule gets the transaction, the tracked accounts (`BankAccounts`, read from Postgres
-  once per batch: `bank_account` is not replicated) and `rowsOn(account, date)`.
+  real rows (invented numbers). A rule gets the transaction, the tracked accounts (`BankAccounts`,
+  read from Postgres once per batch: `bank_account` is not replicated), `rowsOn(account, date)`,
+  `rowsBetween(account, from, to)` and `detailOf(txId)` (the joined detail, or null).
 - **`transferred`** in `PayeeResolver` remembers what was marked since the queue last drained. The
   other side is usually the next job, and until the write is back through replication it still
   reads as unmarked.
 - To undo one: `UPDATE bank_tx SET transfer_bank_account_id = NULL WHERE id = '<uuid>';` It is
   marked again on the next sweep unless the rule is changed.
+
+### Where the agents' instructions live: the `tx-identify` skill
+
+Every agent's instructions are a file in the repo's skill,
+`.claude/skills/tx-identify/agents/<name>.md` — `payee` (`SYSTEM_PROMPT`), `category`
+(`CATEGORY_SYSTEM_PROMPT`), `payee-location`, `owner-day`, `place-field` — read from disk once, at
+import, by `agent/skill-prompt.ts` (`loadAgentPrompt`). The prompt constants keep their names and
+their specs. The same skill instructs a Claude session (`/tx-identify`) and the daily scheduled
+task, so a rule about identifying a transaction is written once.
+
+- **Edit a rule in the skill, then restart tx-payees** and run the specs (they assert the phrases
+  that are load-bearing).
+- **The SDK does not load the skill.** `settingSources: []` is unchanged: an agent gets exactly the
+  text of its own file as its system prompt, and nothing of the skill's `SKILL.md`, which tells a
+  Claude session about the owner's correspondence and the database.
+- **A missing or empty file stops the service at boot**, rather than running an agent with no
+  instructions.
+- The per-run parts (the transaction, the category list, the evidence blocks) are still built in
+  code: `ai/prompt.ts`, `payee-location/prompt.ts`, `owner-location/day-prompt.ts`,
+  `owner-location/place-resolver.ts`.
+- **Evals: `pnpm run eval:agents`** (`src/evals/run-agent-evals.ts`, cases in the skill's
+  `evals/agents.json`) runs the payee matcher and the payee location matcher on real transactions,
+  each against its own copy of `storage/replica.sqlite` with the answer hidden. The payee agent's
+  write tools take a `WriteStore` (`ai/write-tools.ts`): production passes `postgresWriteStore`,
+  the evals one that writes to the copy, so an eval never writes to Postgres. How to run it is in
+  the skill.
 
 Payee matching is **three tiers**:
 
@@ -204,7 +285,98 @@ Payee matching is **three tiers**:
 
 Tiers 1 and 2 copy the payee/category from the most recent already-mapped transaction; a rule only
 decides _where to look_ and never carries an answer. Hits are written to **Postgres**, whose trigger
-notifies the replica.
+notifies the replica. That is for a transaction with no counterparty evidence; one whose joined
+bank detail names the other side of a transfer goes another way, below.
+
+### Bank transfer detail (`bank_tx_detail`)
+
+BAC's statement describes a transfer only by a reference (`TF:ACH PERSONAS 900000101`); its
+history page, which `scrape-txs` reads into `bank_tx_detail`, names who was paid, their bank and
+account, the owner's note and the transfer type (design:
+`docs/superpowers/specs/2026-12-15-bank-tx-detail-design.md`).
+
+- **Replicated, a subset** (`replica-schema.ts`): what matching uses. The printed
+  `counterparty_account`, the raw page `data`, `status` and `occurred_at` stay in Postgres.
+- **The join is evaluated, never stored** (`tx-detail.ts`, over `joinDetails` from
+  `@bank-bots/db`, the same function the scraper uses): same account, same signed amount, the
+  source's reference rule, posted 0-10 days after the detail's date, and **one-to-one in both
+  directions**. A row scraped later can make a match ambiguous, and an ambiguous join is no
+  evidence at all.
+- **Order does not matter.** Delivery between Postgres and the replica is not ordered
+  (notifications are handled concurrently; a reconnect's catch-up emits nothing). A persisted
+  detail queues every statement row it could match; a statement row's own insert queues it; the
+  dirty flag re-runs one that was being processed; and every sweep (`selectEvidenceWork`) selects
+  what is re-opened.
+
+**Every automated verdict records the evidence it saw** (`matcher_result.data.evidenceHash`: the
+joined detail's `evidence_hash`, or null; rows from before this have no key, which reads as null).
+A transaction is **re-opened** for automated matching when the evidence joined to it now differs
+from what its latest automated verdict recorded (`verdicts.ts`, `mappingState`). That covers a
+`none` given before the detail arrived, a list-only detail later enriched by its detail page, a
+detail persisted while an agent call was running, and a join that became ambiguous; an identical
+re-read changes nothing. A transaction with no automated verdict at all is never re-opened.
+
+**Hand-set is never changed.** A payee (or category) is automated only while it is exactly what
+the latest verdict that assigned one wrote; anything else — including a mapping with no automated
+verdict after it, like the YNAB import — counts as set by hand, and no tier touches it. A
+re-opened transaction where nothing may (or needs to) change gets an `evidence` row: it assigns
+nothing, and stops the same evidence re-opening it on every sweep.
+
+**Tier order for a transaction whose joined detail names a counterparty** (a name, or an account
+identity; no change for any other transaction):
+
+1. **`counterparty`** — the payee of the most recent mapping (automated or by hand) whose joined
+   detail has the same `counterparty_account_id` and direction. Needs the account identity: a
+   list-only detail (a name, no account yet) skips this tier.
+2. otherwise **`exact` / `rule`** — the payee (`TxMatcher.payeeFromHistory`): BAC's descriptions
+   (`TEF A : 960000105`) repeat across unrelated payments, so the payee is taken, not the
+   description's old category.
+3. then the **category**: the category of **that payee's** most recent categorized transaction
+   (`TxMatcher.lastCategoryOfPayee`, verdict `payee-category`) — the owner's call on 2026-12-15,
+   replacing an earlier "payee only, the AI picks the category" rule. Only when the payee has no
+   category in its history does the **AI tier run in category-only mode** (payee fixed). When 1
+   and 2 found no payee, the AI tier runs in **full mode**, told the counterparty.
+
+The payee verdicts (`counterparty`, `exact`, `rule`) record `category_id` null and the category
+gets its own verdict (`payee-category`, `ai-category` or `category-none`); `counterparty` rows
+carry `data = { detailId, sourceTxId, evidenceHash }`. Writes are compare-and-set in Postgres (`MatchWriter.applyPayee`,
+`replacePayee`, `applyCategory`), so a web-app edit the replica has not seen yet wins.
+
+**Owner decision 2: late detail replaces automated payees.** When a re-opened transaction's payee
+was given by an automated tier and the counterparty tier now names a different payee, the payee is
+replaced, the category cleared and chosen again by the category step above, and the `counterparty` row records
+`data.replaced = { payeeId, categoryId, verdictId }`. Only the counterparty tier can contradict:
+an exact/rule hit on the same old description is not new evidence. Not done when the category was
+set by hand. A category an automated tier copied before the detail existed is kept when the payee
+is confirmed (the design lists no other change a re-open may make).
+
+**Category-only mode** (`TxAiResolver.resolveCategory`): its own instructions
+(`CATEGORY_SYSTEM_PROMPT`), an answer schema with **no payee field** (`CategoryAnswer`), and only
+two read tools (`find_similar_transactions`, `search_payees`) — no write tool, so it cannot create a
+payee (nor a category or rule). A choice is written by `applyCategory`, which sets `category_id`
+only, only while the payee is the fixed one and there is no category, and records `ai-category`.
+A decline records **`category-none`**: terminal for the category, re-opened by new evidence. An
+error or a skip writes nothing; the sweep selects a transaction whose payee came from a payee-only
+verdict, has no category, and has no category verdict for its current evidence, so an interrupted
+pass is retried. A payee set by hand with no category is left alone.
+
+**What an agent is told** (`ai/counterparty-evidence.ts`, `describeCounterparty`): the
+counterparty's name, bank, the transfer type and the owner's note. **Never an account number**:
+neither the printed one nor its id, and every run of 6+ digits in the block is masked. A
+counterparty that **looks like a private individual** is flagged with an instruction not to search
+the web for them, and the agent then gets **no built-in tool at all** (no WebSearch), in both
+modes. The heuristic (`looksLikePrivateIndividual`) is one-sided on purpose: a name is a private
+individual unless it carries a business or institution marker (a legal form — `S.A.`, `LTDA`,
+`S.R.L.`, `CIA`, `SOCIEDAD ANONIMA` — or a word such as `BANCO`, `SERVICIOS`, `DISTRIBUIDORA`,
+`CONDOMINIO`, `INVERSIONES`; the list is `BUSINESS_MARKERS`). Erring towards "person" costs a
+search; the other way would send a person's name to a search engine.
+
+**Payee location for such payees**: when the transaction that triggers the lookup has a
+private-individual counterparty and every transaction of the payee is such a transfer, the payee
+is recorded without running the agent (`privateIndividualAnswer`): `remote` in the country of the
+bank account the triggering statement line says was paid (`transfer-country.ts`: Banco Industrial's
+`TRANSF A CTA GT` and Guatemala's ACH lines are `GT`), else `unknown`. `remote`, because a transfer
+is sent from wherever the owner is and must never move his own location (owner, 2026-12-16).
 
 **Why `concurrency: 1` is a feedback loop, not just serialization.** Each resolved transaction
 becomes history the next one can copy from — resolving `PLAYSTATION 650-2` once should make the other
@@ -218,7 +390,12 @@ that, and would hold without it. What inserts-only actually prevents is narrower
 still-unmatched row when an unrelated field changes (a re-scrape touching `amount_cents`). Those wait
 for the next startup sweep.
 
-**`ReplicaSettled` — the write barrier.** `settle.around(table, id, write)` registers a one-off
+**`ReplicaSettled` — the write barrier.** `settle.until(table, id, write, landed)` is the variant
+for an UPDATE: `around` only proves the row is in the replica, which an updated row always was, so
+`until` waits for `landed()` (the new values) instead, and returns at once when the
+compare-and-set changed nothing. `recordResult`/`recordVerdict` are barriered too: re-opening
+reads the latest verdict, and the next job (or a dirty re-run) must see it.
+`settle.around(table, id, write)` registers a one-off
 `row-persisted` listener, _then_ runs the write, then waits for confirmation. Registering after the
 write would let a fast notification land in the gap and cost the full timeout every time; taking the
 write as a callback makes that ordering impossible to invert. On timeout it warns and continues —
@@ -227,9 +404,14 @@ Postgres already has the truth, so a lost notification must never fail the work 
 Waiting, rather than writing through to SQLite ourselves, keeps `replica-sync` the single writer to
 the replica and avoids duplicating its `Descriptor`/`excludedSet()` row mapping in a second module.
 
-**`matcher_result`** records every decision from every tier. A `type = 'none'` row is terminal for
-payee matching: the sweep no longer selects the transaction for a payee, and `process()` checks for
-it again before matching — it has to, because the same transaction is still selected to be located.
+**`matcher_result`** records every decision from every tier. Payee/category verdict types:
+`exact`, `rule`, `ai`, `none`, `counterparty`, `payee-category`, `ai-category`, `category-none`,
+`evidence`
+(`verdicts.ts`, `AUTOMATED_VERDICTS`); besides them there are `location` and `transfer` rows, and
+`claude` rows from the daily task's `assign` script (set by hand, as far as the tiers are concerned). A
+`type = 'none'` row is terminal for payee matching while the evidence it saw is unchanged: the
+sweep no longer selects the transaction for a payee, and `process()` checks for it again before
+matching — it has to, because the same transaction is still selected to be located.
 That is what stops the inter-account transfers (which can never have a payee) from costing an agent
 call on every sweep. Re-ask one by hand:
 
@@ -366,17 +548,11 @@ writes nothing). Without this, an airport shop in Costa Rica whose charge posted
 flew home would be recorded in Guatemala, as a final answer. It is also what makes re-asking a
 payee safe: if its kind changes, its transactions move with it.
 
-**`chain` means paid in person.** Rule 2 reads `local` and `chain` as "the owner had to be there",
-so the payee location prompt files bills and recurring charges — a phone company, an insurer, a gym
-membership, a bank — under `remote` with the company's own country, however local the company is.
-Filed as `chain`, a phone bill that posts during a trip is moved to the last day the owner was at
-home.
-
-**A chain has a country only when all its branches are in one.** La Torre is `chain`, `GT`. A brand
-with branches in many countries (Subway, McDonald's, Starbucks, Zara) is `chain` with a NULL
-country, judged from what the brand is and not from where the owner's charges happen to be. Its
-purchases are still placed correctly, by their own descriptions. `local` is the only kind that must
-have a country.
+**`locateTx` reads `local` and `chain` as "paid in person"** (rule 2) and gives a `chain` with no
+country no place of its own, so how payees are classified decides where purchases land. The
+classification itself (bills and transfers are `remote`, a chain has a country only when all its
+branches are in one, and so on) is the payee location agent's instructions, in the `tx-identify`
+skill.
 
 **None of it can fail a payee match.** Each location step is guarded on its own: a failure is
 logged, nothing terminal is written, and the next sweep retries. `TX_LOCATION_ENABLED=false`
@@ -391,7 +567,8 @@ estimate for the day of purchase. It is a hint for identifying an unfamiliar mer
 
 **Every agent runs through `runStructuredAgent`** (`agent/structured-agent.ts`), which sets the
 options listed above as load-bearing in exactly one place. The day resolver passes `builtinTools:
-[]` (no tools at all); the payee location matcher and the payee matcher pass `['WebSearch']`.
+[]` (no tools at all); the payee location matcher and the payee matcher pass `['WebSearch']`, except
+that the payee matcher passes `[]` for a transfer to a private individual.
 
 **Rule patterns are gated on liveness, not correctness.** Rules go live enabled with no review. But
 `create_matching_rule` rejects a pattern that doesn't compile, that **nests an unbounded quantifier**
@@ -474,6 +651,6 @@ recovery — the replica is a disposable cache.
 ## Build / deploy
 
 Dev is `pnpm dev`. There's no compile artifact — production runs the same way the app runs locally
-(`node --import @swc-node/register/esm-register src/main.ts`) with real `node_modules`, so a
+(`node --import @oxc-node/core/register src/main.ts`) with real `node_modules`, so a
 container just needs Node, the installed deps, and the source. (No Dockerfile is scaffolded by
 default; add one if the service is deployed standalone.)

@@ -6,6 +6,7 @@ import { BankAccounts } from '~/payee-resolver/bank-accounts.service';
 import { TxAiResolver } from '~/payee-resolver/match-outcome';
 import { MatchWriter } from '~/payee-resolver/match-writer.service';
 import { PayeeResolver } from '~/payee-resolver/payee-resolver.service';
+import { SweepController } from '~/payee-resolver/sweep.controller';
 import { TransferMatcher } from '~/payee-resolver/transfer-matcher.service';
 import { TxAiMatcher } from '~/payee-resolver/tx-ai-matcher.service';
 import { TxMatcher } from '~/payee-resolver/tx-matcher.service';
@@ -23,6 +24,7 @@ import { ReplicaDbModule } from '~/replica-db/replica-db.module';
 // can be exercised with no agent, no network and no API token.
 @Module({
   imports: [AgentModule, ReplicaDbModule, OwnerLocationModule, PayeeLocationModule],
+  controllers: [SweepController],
   providers: [
     BankAccounts,
     TransferMatcher,

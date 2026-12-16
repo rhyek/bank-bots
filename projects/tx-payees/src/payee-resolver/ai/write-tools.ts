@@ -34,14 +34,57 @@ function fail(message: string) {
 }
 
 /**
+ * Where the write tools' changes go. Production writes to Postgres through the replica barrier
+ * (`postgresWriteStore`); the evals write to a throwaway copy of the replica, so an eval run never
+ * touches the real database.
+ */
+export interface WriteStore {
+  /** The group's name, or null when there is no such group. */
+  categoryGroupName(groupId: string): Promise<string | null>;
+  insertPayee(row: { id: string; name: string }): Promise<void>;
+  insertCategory(row: { id: string; name: string; groupId: string }): Promise<void>;
+  insertRule(row: { id: string; label: string; pattern: string; priority: number }): Promise<void>;
+  updateRule(id: string, patch: Record<string, unknown>): Promise<void>;
+}
+
+/** Postgres, each write awaited until the replica has it (see ReplicaSettled). */
+export function postgresWriteStore(settle: ReplicaSettled): WriteStore {
+  return {
+    async categoryGroupName(groupId) {
+      const [group] = await pgDb
+        .select({ name: pgCategoryGroup.name })
+        .from(pgCategoryGroup)
+        .where(pgEq(pgCategoryGroup.id, groupId));
+      return group?.name ?? null;
+    },
+    insertPayee: (row) =>
+      settle.around('payee', row.id, async () => {
+        await pgDb.insert(pgPayee).values(row);
+      }),
+    insertCategory: (row) =>
+      settle.around('category', row.id, async () => {
+        await pgDb.insert(pgCategory).values({ ...row, hidden: false });
+      }),
+    insertRule: (row) =>
+      settle.around('matching_rule', row.id, async () => {
+        await pgDb.insert(pgMatchingRule).values({ ...row, enabled: true });
+      }),
+    updateRule: (id, patch) =>
+      settle.around('matching_rule', id, async () => {
+        await pgDb.update(pgMatchingRule).set(patch).where(pgEq(pgMatchingRule.id, id));
+      }),
+  };
+}
+
+/**
  * The agent's write surface.
  *
  * Four named operations rather than a database handle: each one validates its own input, mints its
  * own uuidv7, and goes through the replica barrier so the next transaction in the queue — and the
  * rest of this agent run — can see it. The agent never holds a connection.
  */
-export function buildWriteTools(deps: { replica: ReplicaDb; settle: ReplicaSettled }) {
-  const { replica, settle } = deps;
+export function buildWriteTools(deps: { replica: ReplicaDb; store: WriteStore }) {
+  const { replica, store } = deps;
   const sideEffects: SideEffects = { created: {}, updated: {} };
 
   const createPayee = tool(
@@ -56,9 +99,7 @@ export function buildWriteTools(deps: { replica: ReplicaDb; settle: ReplicaSettl
         return fail('name cannot be empty');
       }
       const id = uuidv7();
-      await settle.around('payee', id, async () => {
-        await pgDb.insert(pgPayee).values({ id, name });
-      });
+      await store.insertPayee({ id, name });
       sideEffects.created.payeeId = id;
       return ok({ id, name });
     },
@@ -73,21 +114,14 @@ export function buildWriteTools(deps: { replica: ReplicaDb; settle: ReplicaSettl
       groupId: z.string().min(1).describe('id of an existing category group'),
     },
     async (args) => {
-      const group = await pgDb
-        .select({ id: pgCategoryGroup.id, name: pgCategoryGroup.name })
-        .from(pgCategoryGroup)
-        .where(pgEq(pgCategoryGroup.id, args.groupId));
-      if (group.length === 0) {
+      const groupName = await store.categoryGroupName(args.groupId);
+      if (groupName === null) {
         return fail(`no category group with id ${args.groupId}; pick one from your instructions`);
       }
       const id = uuidv7();
-      await settle.around('category', id, async () => {
-        await pgDb
-          .insert(pgCategory)
-          .values({ id, name: args.name.trim(), groupId: args.groupId, hidden: false });
-      });
+      await store.insertCategory({ id, name: args.name.trim(), groupId: args.groupId });
       sideEffects.created.categoryId = id;
-      return ok({ id, name: args.name.trim(), group: group[0].name });
+      return ok({ id, name: args.name.trim(), group: groupName });
     },
   );
 
@@ -124,14 +158,11 @@ export function buildWriteTools(deps: { replica: ReplicaDb; settle: ReplicaSettl
         );
       }
       const id = uuidv7();
-      await settle.around('matching_rule', id, async () => {
-        await pgDb.insert(pgMatchingRule).values({
-          id,
-          label: args.label,
-          pattern: args.pattern,
-          priority: args.priority,
-          enabled: true,
-        });
+      await store.insertRule({
+        id,
+        label: args.label,
+        pattern: args.pattern,
+        priority: args.priority,
       });
       sideEffects.created.matchingRuleId = id;
       return ok({ id, label: args.label, pattern: args.pattern, priority: args.priority });
@@ -178,9 +209,7 @@ export function buildWriteTools(deps: { replica: ReplicaDb; settle: ReplicaSettl
         return fail('nothing to update: pass at least one of pattern, priority, enabled');
       }
 
-      await settle.around('matching_rule', args.id, async () => {
-        await pgDb.update(pgMatchingRule).set(patch).where(pgEq(pgMatchingRule.id, args.id));
-      });
+      await store.updateRule(args.id, patch);
       sideEffects.updated.matchingRuleId = args.id;
       return ok({ id: args.id, label: existing.label, ...patch });
     },

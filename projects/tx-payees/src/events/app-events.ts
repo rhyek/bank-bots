@@ -12,6 +12,11 @@ export interface AppEventData {
   /** The replica finished its first full delta sync, so history is complete enough to read. */
   'replica-sync.startup-sync-finished': undefined;
   /**
+   * A delta sync after a reconnect finished. The rows it pulled were written without a
+   * `row-persisted` each, so anything that reacts to rows must sweep to catch up with them.
+   */
+  'replica-sync.resync-finished': undefined;
+  /**
    * A row was applied to the local replica. Emitted *after* the SQLite write, so a listener that
    * observes it can rely on the replica already reflecting the row — that is what makes it usable
    * as a write barrier (see ReplicaSettled).

@@ -4,11 +4,11 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { setupLogging } from '@rhyek/nestjs-utils';
 import { AppModule } from '~/app.module';
 
-// devtooie injects the configured port as PORT. No fallback on purpose — see ~/Dev/CLAUDE.md:
+// stackctl injects the configured port as PORT. No fallback on purpose — see ~/Dev/CLAUDE.md:
 // a service that quietly binds an unallocated port is worse than one that refuses to start.
 const port = Number(process.env.PORT);
 if (!Number.isInteger(port)) {
-  throw new Error('PORT is not set — run through devtooie (`devtooie -p tx-payees`)');
+  throw new Error('PORT is not set — run through stackctl (`stackctl -s tx-payees`)');
 }
 
 // `bufferLogs: true` holds Nest's own startup logs until `setupLogging` installs the logger, so

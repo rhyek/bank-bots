@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, test } from 'node:test';
+import { counterpartyAccountId } from '@bank-bots/db';
 import { StructuredLoggerService } from '@rhyek/nestjs-utils';
 import { and, eq } from 'drizzle-orm';
 import { AppEvents } from '~/events/app-events';
@@ -11,15 +12,30 @@ import type {
   PayeeLocationService,
   PayeeLocationTrigger,
 } from '~/payee-location/payee-location.service';
+import { selectEvidenceWork } from '~/payee-resolver/backlog';
 import type { BankAccounts } from '~/payee-resolver/bank-accounts.service';
-import { TxAiResolver, type MatchOutcome, type MatchableTx } from '~/payee-resolver/match-outcome';
-import type { MatchWriter } from '~/payee-resolver/match-writer.service';
-import { PayeeResolver } from '~/payee-resolver/payee-resolver.service';
+import {
+  TxAiResolver,
+  type CategoryOutcome,
+  type MatchOutcome,
+  type MatchableTx,
+} from '~/payee-resolver/match-outcome';
+import type { MatchWriter, VerdictRow } from '~/payee-resolver/match-writer.service';
+import { PayeeResolver, SweepInProgress } from '~/payee-resolver/payee-resolver.service';
 import { TransferMatcher, type TransferLeg } from '~/payee-resolver/transfer-matcher.service';
+import { addDays } from '~/payee-resolver/tx-detail';
 import { TxMatcher } from '~/payee-resolver/tx-matcher.service';
 import type { ReplicaDb } from '~/replica-db/replica-db.service';
-import { bankTx, matcherResult, payee } from '~/replica-db/replica-schema';
-import { addPayee, addResult, addTx, makeReplica, nextId } from '~/testing/replica';
+import { bankTx, bankTxDetail, matcherResult, payee } from '~/replica-db/replica-schema';
+import {
+  addDetail,
+  addPayee,
+  addResult,
+  addTx,
+  makeReplica,
+  nextId,
+  updateDetail,
+} from '~/testing/replica';
 
 const LA_TORRE = 'LA TORRE ZONA 14         GUATE';
 const IMPERIAL = 'IMPERIAL STORE           ALAJU';
@@ -27,10 +43,19 @@ const IMPERIAL = 'IMPERIAL STORE           ALAJU';
 /** The AI tier, scripted. By default it finds nothing. */
 class StubAi extends TxAiResolver {
   calls = 0;
+  seen: MatchableTx[] = [];
   answer: (tx: MatchableTx) => MatchOutcome = () => ({ type: 'none' });
+  categoryCalls: { tx: MatchableTx; payeeId: string }[] = [];
+  categoryAnswer: (tx: MatchableTx, payeeId: string) => CategoryOutcome | Promise<CategoryOutcome> =
+    () => ({ type: 'category-none', data: { summary: 'no idea' } });
   resolve(tx: MatchableTx): Promise<MatchOutcome> {
     this.calls += 1;
+    this.seen.push(tx);
     return Promise.resolve(this.answer(tx));
+  }
+  override async resolveCategory(tx: MatchableTx, payeeId: string): Promise<CategoryOutcome> {
+    this.categoryCalls.push({ tx, payeeId });
+    return this.categoryAnswer(tx, payeeId);
   }
 }
 
@@ -39,12 +64,69 @@ const transferWrites = { lagging: false, calls: [] as TransferLeg[][] };
 
 /** MatchWriter with Postgres and replication collapsed: each write lands in the replica at once. */
 function fakeWriter(replica: ReplicaDb) {
+  const recordVerdict = (txId: string, row: VerdictRow) =>
+    addResult(replica, txId, row.type, row.data, {
+      payeeId: row.payeeId ?? null,
+      categoryId: row.categoryId ?? null,
+      sourceTxId: row.sourceTxId ?? null,
+    });
+  const recordResult = (txId: string, outcome: MatchOutcome, evidenceHash: string | null) => {
+    const resolved = outcome.type !== 'none' && outcome.type !== 'skipped';
+    addResult(
+      replica,
+      txId,
+      outcome.type,
+      { ...(outcome.type === 'ai' ? outcome.data : undefined), evidenceHash },
+      resolved ? { payeeId: outcome.payeeId, categoryId: outcome.categoryId } : {},
+    );
+  };
   return {
-    async applyMatch(txId: string, payeeId: string, categoryId: string) {
+    async applyMatch(
+      txId: string,
+      outcome: Extract<MatchOutcome, { payeeId: string }>,
+      evidenceHash: string | null = null,
+    ) {
+      const { payeeId, categoryId } = outcome;
       replica.db.update(bankTx).set({ payeeId, categoryId }).where(eq(bankTx.id, txId)).run();
+      recordResult(txId, outcome, evidenceHash);
     },
-    async recordResult(txId: string, outcome: MatchOutcome) {
-      addResult(replica, txId, outcome.type);
+    async recordResult(txId: string, outcome: MatchOutcome, evidenceHash: string | null = null) {
+      recordResult(txId, outcome, evidenceHash);
+    },
+    async recordVerdict(txId: string, row: VerdictRow) {
+      recordVerdict(txId, row);
+    },
+    // The compare-and-set writers: each writes its verdict with the change, or nothing at all.
+    async applyPayee(txId: string, payeeId: string, verdict: VerdictRow) {
+      if (txRow(txId).payeeId !== null) {
+        return false;
+      }
+      replica.db.update(bankTx).set({ payeeId }).where(eq(bankTx.id, txId)).run();
+      recordVerdict(txId, verdict);
+      return true;
+    },
+    async replacePayee(
+      txId: string,
+      from: { payeeId: string; categoryId: string | null },
+      payeeId: string,
+      verdict: VerdictRow,
+    ) {
+      const row = txRow(txId);
+      if (row.payeeId !== from.payeeId || row.categoryId !== from.categoryId) {
+        return false;
+      }
+      replica.db.update(bankTx).set({ payeeId, categoryId: null }).where(eq(bankTx.id, txId)).run();
+      recordVerdict(txId, verdict);
+      return true;
+    },
+    async applyCategory(txId: string, payeeId: string, categoryId: string, verdict: VerdictRow) {
+      const row = txRow(txId);
+      if (row.payeeId !== payeeId || row.categoryId !== null) {
+        return false;
+      }
+      replica.db.update(bankTx).set({ categoryId }).where(eq(bankTx.id, txId)).run();
+      recordVerdict(txId, verdict);
+      return true;
     },
     async applyLocation(txId: string, location: TxLocation, columnsChanged: boolean) {
       if (columnsChanged) {
@@ -77,6 +159,9 @@ function fakeWriter(replica: ReplicaDb) {
 const CHECKING = { id: 'acct-1', bankKey: 'bancoIndustrialGt', accountNumber: '3250000001' };
 const SAVINGS = { id: 'acct-2', bankKey: 'bancoIndustrialGt', accountNumber: '3300007' };
 const FROM_SAVINGS = 'BI-APP TRANSF DE CTA GT 3300007';
+// Two BAC accounts, numbers invented in the shapes BAC prints.
+const BAC_GT = { id: 'acct-bac-gt', bankKey: 'bacGt', accountNumber: '900000001' };
+const BAC_CR = { id: 'acct-bac-cr', bankKey: 'bacCr', accountNumber: 'CR00010200009000000027' };
 
 /** The account registry, which lives in Postgres only. */
 function fakeAccounts() {
@@ -86,7 +171,7 @@ function fakeAccounts() {
       if (state.fail) {
         throw new Error('postgres is down');
       }
-      return [CHECKING, SAVINGS];
+      return [CHECKING, SAVINGS, BAC_GT, BAC_CR];
     },
     reset() {},
   } as unknown as BankAccounts;
@@ -176,6 +261,7 @@ let ai: StubAi;
 let owner: ReturnType<typeof fakeOwnerLocation>;
 let payeeLocation: ReturnType<typeof fakePayeeLocation>;
 let accounts: ReturnType<typeof fakeAccounts>;
+let events: AppEvents;
 let resolver: PayeeResolver;
 
 beforeEach(() => {
@@ -186,13 +272,14 @@ beforeEach(() => {
   accounts = fakeAccounts();
   transferWrites.lagging = false;
   transferWrites.calls = [];
+  events = new AppEvents();
   resolver = new PayeeResolver(
     replica,
-    new TransferMatcher(replica, accounts.service),
+    new TransferMatcher(replica, accounts.service, new StructuredLoggerService()),
     new TxMatcher(replica, ai, new StructuredLoggerService()),
     fakeWriter(replica),
     ai,
-    new AppEvents(),
+    events,
     owner.service,
     payeeLocation.service,
     new StructuredLoggerService(),
@@ -300,6 +387,7 @@ test('payee location: runs for a payee with no kind, whichever tier matched it',
       // The matcher is handed the transaction's own location.
       ownerCountry: 'GT',
       ownerLocation: 'Guatemala City',
+      privateCounterparty: false,
     },
   });
 });
@@ -527,6 +615,19 @@ test('sweep: resolves every day the batch needs in one pass before any transacti
   assert.equal(owner.state.ensured.length, 0);
 });
 
+test('runSweep: resolves only once the queue is empty, and refuses a second one meanwhile', async () => {
+  const placed = addPayee(replica, 'La Torre', { locationKind: 'chain', country: 'GT' });
+  addTx(replica, LA_TORRE, { payeeId: placed, categoryId: 'c', date: '2026-03-10' });
+
+  const first = resolver.runSweep();
+  await assert.rejects(resolver.runSweep(), SweepInProgress);
+  await first;
+  assert.equal(resolver.queue.size + resolver.queue.pending, 0);
+  assert.ok(owner.state.ensured.length > 0, 'the sweep ran its work before resolving');
+  // Done: another one may run.
+  await resolver.runSweep();
+});
+
 /** Both sides of one transfer from savings to checking, as the bank lists them. */
 function transfer(outbound: Parameters<typeof addTx>[2] = {}) {
   const shared = { date: '2026-10-04', docNo: '4230119' };
@@ -636,4 +737,477 @@ test('transfer: when the accounts cannot be read, the transaction is still match
   await run(id);
 
   assert.equal(txRow(id).payeeId, known);
+});
+
+// ---- the bank's transfer detail (bank_tx_detail) ----
+//
+// BAC's statement says only `TF:ACH PERSONAS <reference>`; its history page names who was paid.
+// Names, account numbers and amounts below are invented, in the shapes the bank prints.
+
+/** A third party's account at Banco Industrial, as the scraper stores its identity. */
+const PERSON = counterpartyAccountId('977000123', 'Banco Industrial', 'gt')!;
+const PERSON_NAME = 'MARIA EJEMPLO LOPEZ';
+
+/** A transfer sent from BAC Guatemala, posted on `date`, and (unless `withDetail` is false) its
+ *  history entry, listed three days earlier. */
+function sentTo(
+  counterparty: string | null,
+  opts: {
+    docNo: string;
+    date?: string;
+    amountCents?: number;
+    memo?: string | null;
+    name?: string | null;
+    withDetail?: boolean;
+    payeeId?: string | null;
+    categoryId?: string | null;
+    description?: string;
+  },
+) {
+  const date = opts.date ?? '2026-06-22';
+  const amountCents = opts.amountCents ?? -210000;
+  const tx = addTx(replica, opts.description ?? `TF:ACH PERSONAS ${opts.docNo}`, {
+    bankAccountId: BAC_GT.id,
+    docNo: opts.docNo,
+    date,
+    amountCents,
+    payeeId: opts.payeeId ?? null,
+    categoryId: opts.categoryId ?? null,
+  });
+  const detail =
+    opts.withDetail === false
+      ? null
+      : addDetail(replica, {
+          bankAccountId: BAC_GT.id,
+          reference: opts.docNo,
+          date: addDays(date, -3),
+          amountCents,
+          counterpartyName: opts.name === undefined ? PERSON_NAME : opts.name,
+          counterpartyBank: 'Banco Industrial',
+          counterpartyAccountId: counterparty,
+          transferType: 'GuateACH',
+          memo: opts.memo ?? null,
+        });
+  return { tx, detail };
+}
+
+async function detailPersisted(detailId: string, op: 'insert' | 'update' = 'insert') {
+  await events.emit('replica-sync.row-persisted', { table: 'bank_tx_detail', op, id: detailId });
+  await resolver.queue.onIdle();
+}
+
+const hashOf = (detailId: string) =>
+  replica.db.select().from(bankTxDetail).where(eq(bankTxDetail.id, detailId)).get()!.evidenceHash;
+
+/** The landlord, paid by hand last month: the history the counterparty tier copies from. With
+ *  `uncategorized`, that payment has no category, so the payee has none to copy. */
+function paidLastMonth({ uncategorized = false } = {}) {
+  const landlord = addPayee(replica, 'Maria Ejemplo', { locationKind: 'unknown' });
+  const earlier = sentTo(PERSON, {
+    docNo: '900000106',
+    date: '2026-05-22',
+    payeeId: landlord,
+    categoryId: uncategorized ? null : 'rent',
+  });
+  return { landlord, earlier };
+}
+
+const byMemo = (tx: MatchableTx): CategoryOutcome =>
+  tx.detail?.memo === 'renta junio'
+    ? { type: 'ai-category', categoryId: 'rent', data: { summary: 'the note says rent' } }
+    : tx.detail?.memo === 'prestamo'
+      ? { type: 'ai-category', categoryId: 'loans', data: { summary: 'the note says loan' } }
+      : { type: 'category-none', data: { summary: 'the note does not say' } };
+
+test("detail: a repeat counterparty gets the last payee paid and that payee's last category", async () => {
+  const { landlord, earlier } = paidLastMonth();
+  const later = sentTo(PERSON, { docNo: '900000101', memo: 'prestamo' });
+  ai.categoryAnswer = byMemo;
+
+  await run(later.tx);
+
+  assert.equal(txRow(later.tx).payeeId, landlord);
+  assert.equal(txRow(later.tx).categoryId, 'rent', "the payee's last category (owner's call)");
+  assert.equal(ai.calls, 0, 'no full AI run');
+  assert.equal(ai.categoryCalls.length, 0, 'no AI category pass: the payee has a category');
+  const [verdict] = results(later.tx, 'counterparty');
+  assert.equal(verdict!.payeeId, landlord);
+  assert.equal(verdict!.categoryId, null, 'the payee verdict assigns the payee');
+  assert.deepEqual(verdict!.data, {
+    detailId: later.detail,
+    sourceTxId: earlier.tx,
+    evidenceHash: hashOf(later.detail!),
+  });
+  const [copied] = results(later.tx, 'payee-category');
+  assert.equal(copied!.categoryId, 'rent');
+  assert.equal(copied!.sourceTxId, earlier.tx);
+});
+
+test("detail: with no category in the payee's history, the AI picks one from the note", async () => {
+  const { landlord } = paidLastMonth({ uncategorized: true });
+  const rent = sentTo(PERSON, { docNo: '900000101', memo: 'renta junio' });
+  const unclear = sentTo(PERSON, { docNo: '900000108', date: '2026-06-28', amountCents: -5000 });
+  ai.categoryAnswer = byMemo;
+
+  await run(rent.tx, unclear.tx);
+
+  assert.equal(txRow(rent.tx).payeeId, landlord);
+  assert.equal(txRow(rent.tx).categoryId, 'rent');
+  assert.equal(results(rent.tx, 'ai-category').length, 1);
+  // Now the payee has a category: the next transfer copies it rather than asking.
+  assert.equal(txRow(unclear.tx).categoryId, 'rent');
+  assert.equal(results(unclear.tx, 'payee-category').length, 1);
+  assert.equal(ai.categoryCalls.length, 1);
+});
+
+test('detail: exact and rule tiers give the payee; its last category comes with it', async () => {
+  const known = addPayee(replica, 'Ejemplo Rentals', { locationKind: 'local', country: 'GT' });
+  const prior = addTx(replica, 'TEF A : 960000105', {
+    bankAccountId: BAC_GT.id,
+    payeeId: known,
+    categoryId: 'rent',
+    date: '2026-04-01',
+  });
+  // A list-only entry: a name, no account identity, so the counterparty tier cannot run.
+  const tef = sentTo(null, { docNo: '400000103', description: 'TEF A : 960000105' });
+
+  await run(tef.tx);
+
+  assert.equal(txRow(tef.tx).payeeId, known);
+  assert.equal(txRow(tef.tx).categoryId, 'rent');
+  const [verdict] = results(tef.tx, 'exact');
+  assert.equal(verdict!.categoryId, null);
+  assert.deepEqual(verdict!.data, { evidenceHash: hashOf(tef.detail!), payeeOnly: true });
+  assert.equal(results(tef.tx, 'payee-category')[0]!.sourceTxId, prior);
+  assert.equal(ai.categoryCalls.length, 0);
+});
+
+test('detail: with no payee in history, the AI tier runs in full and is told the counterparty', async () => {
+  const later = sentTo(PERSON, { docNo: '900000101', memo: 'renta junio' });
+  let created = '';
+  ai.answer = () => {
+    created = addPayee(replica, 'Maria Ejemplo');
+    return { type: 'ai', payeeId: created, categoryId: 'rent', data: { summary: 'the note' } };
+  };
+
+  await run(later.tx);
+
+  assert.equal(ai.seen[0]!.detail?.id, later.detail);
+  assert.equal(txRow(later.tx).payeeId, created);
+  assert.equal(txRow(later.tx).categoryId, 'rent');
+  assert.equal(ai.categoryCalls.length, 0);
+  assert.equal(
+    (results(later.tx, 'ai')[0]!.data as { evidenceHash: string }).evidenceHash,
+    hashOf(later.detail!),
+  );
+  // A payee made from a private individual's transfer is placed without a web search.
+  assert.equal(payeeLocation.state.calls[0]!.trigger.privateCounterparty, true);
+});
+
+test("detail: a business counterparty's payee is looked up as usual", async () => {
+  const later = sentTo(counterpartyAccountId('977000555', 'Banco Industrial', 'gt'), {
+    docNo: '900000101',
+    name: 'INVERSIONES EJEMPLO, S.A.',
+  });
+  ai.answer = () => ({
+    type: 'ai',
+    payeeId: addPayee(replica, 'Inversiones Ejemplo'),
+    categoryId: 'c',
+    data: { summary: '' },
+  });
+
+  await run(later.tx);
+
+  assert.equal(payeeLocation.state.calls[0]!.trigger.privateCounterparty, false);
+});
+
+test('detail: a category decline is terminal until the evidence changes', async () => {
+  paidLastMonth({ uncategorized: true });
+  const later = sentTo(PERSON, { docNo: '900000101' });
+
+  await run(later.tx);
+  assert.equal(ai.categoryCalls.length, 1);
+  assert.equal(results(later.tx, 'category-none').length, 1);
+
+  resolver.sweep();
+  await resolver.queue.onIdle();
+  assert.equal(ai.categoryCalls.length, 1, 'the sweep does not ask again');
+  assert.deepEqual(selectEvidenceWork(replica, '2026-01-01'), []);
+
+  // The detail page is read later and adds the owner's note: new evidence, a new question.
+  updateDetail(replica, later.detail!, { memo: 'prestamo' });
+  ai.categoryAnswer = byMemo;
+  resolver.sweep();
+  await resolver.queue.onIdle();
+  assert.equal(ai.categoryCalls.length, 2);
+  assert.equal(txRow(later.tx).categoryId, 'loans');
+  assert.equal(results(later.tx, 'evidence').length, 1, 'the same payee, confirmed');
+});
+
+test('detail: an interrupted category pass writes nothing and the next sweep retries it', async () => {
+  const { landlord } = paidLastMonth({ uncategorized: true });
+  const later = sentTo(PERSON, { docNo: '900000101', memo: 'renta junio' });
+  ai.categoryAnswer = () => Promise.reject(new Error('agent stalled'));
+
+  await run(later.tx);
+  assert.equal(txRow(later.tx).payeeId, landlord);
+  assert.equal(txRow(later.tx).categoryId, null);
+  assert.equal(results(later.tx, 'category-none').length, 0);
+  assert.deepEqual(
+    selectEvidenceWork(replica, '2026-01-01').map((r) => r.id),
+    [later.tx],
+  );
+
+  ai.categoryAnswer = byMemo;
+  resolver.sweep();
+  await resolver.queue.onIdle();
+  assert.equal(txRow(later.tx).categoryId, 'rent');
+  assert.equal(txRow(later.tx).payeeId, landlord);
+  assert.deepEqual(selectEvidenceWork(replica, '2026-01-01'), []);
+});
+
+test('detail: the statement row first, then its detail — re-opened and matched by it', async () => {
+  const { landlord } = paidLastMonth();
+  const later = sentTo(PERSON, { docNo: '900000101', withDetail: false });
+
+  await run(later.tx);
+  assert.equal(results(later.tx, 'none').length, 1, 'nothing to go on yet');
+
+  const detail = addDetail(replica, {
+    bankAccountId: BAC_GT.id,
+    reference: '900000101',
+    date: '2026-06-19',
+    amountCents: -210000,
+    counterpartyName: PERSON_NAME,
+    counterpartyAccountId: PERSON,
+  });
+  await detailPersisted(detail);
+
+  assert.equal(txRow(later.tx).payeeId, landlord);
+  assert.equal(ai.calls, 1, 'the AI tier is not asked again: history answered');
+});
+
+test('detail: the detail first, then its statement row — the same outcome', async () => {
+  const { landlord } = paidLastMonth();
+  const detail = addDetail(replica, {
+    bankAccountId: BAC_GT.id,
+    reference: '900000101',
+    date: '2026-06-19',
+    amountCents: -210000,
+    counterpartyName: PERSON_NAME,
+    counterpartyAccountId: PERSON,
+  });
+  await detailPersisted(detail);
+  assert.equal(ai.calls, 0, 'no statement row to join yet');
+
+  const later = sentTo(PERSON, { docNo: '900000101', withDetail: false });
+  await run(later.tx);
+
+  assert.equal(txRow(later.tx).payeeId, landlord);
+  assert.equal(results(later.tx, 'none').length, 0);
+});
+
+test('detail: one that arrives while its transaction is being processed runs it again', async () => {
+  const { landlord } = paidLastMonth();
+  const later = sentTo(PERSON, { docNo: '900000101', withDetail: false });
+  ai.answer = () => {
+    // Persisted while the agent is still thinking about the transaction.
+    addDetail(replica, {
+      bankAccountId: BAC_GT.id,
+      reference: '900000101',
+      date: '2026-06-19',
+      amountCents: -210000,
+      counterpartyName: PERSON_NAME,
+      counterpartyAccountId: PERSON,
+    });
+    resolver.enqueue(later.tx);
+    return { type: 'none' };
+  };
+
+  await run(later.tx);
+
+  assert.equal(ai.calls, 1);
+  assert.equal(txRow(later.tx).payeeId, landlord, 'the second pass saw the detail');
+});
+
+test('detail: a payee set by hand is never changed, and nothing is recorded', async () => {
+  paidLastMonth();
+  const mine = addPayee(replica, 'Mi Prima', { locationKind: 'unknown' });
+  const later = sentTo(PERSON, { docNo: '900000101', payeeId: mine, categoryId: 'gifts' });
+
+  await run(later.tx);
+  resolver.sweep();
+  await resolver.queue.onIdle();
+
+  assert.equal(txRow(later.tx).payeeId, mine);
+  assert.equal(txRow(later.tx).categoryId, 'gifts');
+  assert.equal(ai.categoryCalls.length, 0);
+  for (const type of ['counterparty', 'evidence', 'exact', 'ai-category']) {
+    assert.equal(results(later.tx, type).length, 0, type);
+  }
+});
+
+test('detail: a payee changed by hand after an automated one is left alone too', async () => {
+  paidLastMonth();
+  const mine = addPayee(replica, 'Mi Prima', { locationKind: 'unknown' });
+  const later = sentTo(PERSON, { docNo: '900000101', payeeId: mine, categoryId: 'gifts' });
+  addResult(replica, later.tx, 'exact', null, { payeeId: 'payee-other', categoryId: 'gifts' });
+
+  await run(later.tx);
+
+  assert.equal(txRow(later.tx).payeeId, mine);
+  assert.equal(results(later.tx, 'evidence').length, 1, 'looked at, so not re-opened again');
+  assert.deepEqual(selectEvidenceWork(replica, '2026-01-01'), []);
+});
+
+test('detail: an automated payee the counterparty contradicts is replaced (owner decision 2)', async () => {
+  const { landlord } = paidLastMonth();
+  const wrong = addPayee(replica, 'Wrong Guess', { locationKind: 'unknown' });
+  const later = sentTo(PERSON, {
+    docNo: '900000101',
+    payeeId: wrong,
+    categoryId: 'misc',
+    memo: 'renta junio',
+  });
+  // Matched by description before the detail was known (a verdict with no evidence hash).
+  const verdictId = addResult(replica, later.tx, 'rule', null, {
+    payeeId: wrong,
+    categoryId: 'misc',
+  });
+  ai.categoryAnswer = byMemo;
+
+  resolver.sweep();
+  await resolver.queue.onIdle();
+
+  assert.equal(txRow(later.tx).payeeId, landlord);
+  assert.equal(txRow(later.tx).categoryId, 'rent', 'cleared, then chosen by the category pass');
+  const [verdict] = results(later.tx, 'counterparty');
+  assert.deepEqual((verdict!.data as { replaced: unknown }).replaced, {
+    payeeId: wrong,
+    categoryId: 'misc',
+    verdictId,
+  });
+});
+
+test('detail: an automated payee whose category was set by hand is not replaced', async () => {
+  paidLastMonth();
+  const wrong = addPayee(replica, 'Wrong Guess', { locationKind: 'unknown' });
+  const later = sentTo(PERSON, { docNo: '900000101', payeeId: wrong, categoryId: 'gifts' });
+  addResult(replica, later.tx, 'rule', null, { payeeId: wrong, categoryId: 'misc' });
+
+  await run(later.tx);
+
+  assert.equal(txRow(later.tx).payeeId, wrong);
+  assert.equal(txRow(later.tx).categoryId, 'gifts');
+  assert.equal(results(later.tx, 'evidence').length, 1);
+});
+
+test('detail: an identical re-read changes nothing', async () => {
+  paidLastMonth();
+  const later = sentTo(PERSON, { docNo: '900000101', memo: 'renta junio' });
+  ai.categoryAnswer = byMemo;
+  await run(later.tx);
+  const verdicts = () =>
+    replica.db
+      .select()
+      .from(matcherResult)
+      .where(eq(matcherResult.bankTxId, later.tx))
+      .all()
+      .filter((r) => r.type !== 'location').length;
+  const before = verdicts();
+
+  await detailPersisted(later.detail!, 'update');
+  resolver.sweep();
+  await resolver.queue.onIdle();
+
+  assert.equal(verdicts(), before);
+  assert.equal(ai.categoryCalls.length, 0, 'the category was copied from the payee');
+});
+
+test('detail: an ambiguous join is no evidence at all', async () => {
+  const known = addPayee(replica, 'Ejemplo Rentals', { locationKind: 'local', country: 'GT' });
+  addTx(replica, 'TF:ACH PERSONAS 900000101', {
+    bankAccountId: BAC_GT.id,
+    payeeId: known,
+    categoryId: 'rent',
+    date: '2026-04-01',
+  });
+  // Two statement rows the one detail could match: neither is joined.
+  const a = sentTo(PERSON, { docNo: '900000101' });
+  const b = sentTo(PERSON, { docNo: '900000101', date: '2026-06-24', withDetail: false });
+
+  await run(a.tx, b.tx);
+
+  assert.equal(txRow(a.tx).payeeId, known);
+  assert.equal(txRow(a.tx).categoryId, 'rent', 'matched the ordinary way, category included');
+  assert.equal(ai.categoryCalls.length, 0);
+});
+
+test('detail: one naming another tracked account marks a transfer to it', async () => {
+  const out = sentTo(counterpartyAccountId('CR00010200009000000027', 'BAC Credomatic', 'gt'), {
+    docNo: '900000102',
+  });
+  const inbound = addTx(replica, 'TEF DE: 900000102', {
+    bankAccountId: BAC_CR.id,
+    docNo: '900000102',
+    date: '2026-06-23',
+    amountCents: 210000,
+  });
+
+  await run(out.tx);
+
+  assert.equal(txRow(out.tx).transferBankAccountId, BAC_CR.id);
+  assert.equal(txRow(inbound).transferBankAccountId, BAC_GT.id);
+  assert.deepEqual(results(out.tx, 'transfer')[0]!.data, {
+    rule: 'bank-detail-names-tracked-account',
+    partnerTxId: inbound,
+  });
+  assert.equal(ai.calls + ai.categoryCalls.length, 0);
+});
+
+test('transfer: a partner already marked to a different account is left alone', async () => {
+  const { inbound, outbound } = transfer({ transferBankAccountId: BAC_GT.id });
+
+  await run(inbound);
+
+  assert.equal(txRow(inbound).transferBankAccountId, SAVINGS.id, 'the proven side is marked');
+  assert.equal(txRow(outbound).transferBankAccountId, BAC_GT.id, 'the other mark is kept');
+  assert.deepEqual(results(inbound, 'transfer')[0]!.data, {
+    rule: 'banco-industrial-named-account',
+    partnerTxId: null,
+  });
+  assert.equal(results(outbound, 'transfer').length, 0);
+});
+
+test('detail: the private-individual check ignores rows with no detail, not one naming a business', async () => {
+  const cousin = addPayee(replica, 'Ejemplo Store');
+  addTx(replica, 'EJEMPLO STORE            GUATE', {
+    payeeId: cousin,
+    categoryId: 'c',
+    date: '2026-06-01',
+  });
+  // A card purchase has no detail: it says nothing about who the payee is.
+  const other = sentTo(counterpartyAccountId('977000556', 'Banco Industrial', 'gt'), {
+    docNo: '900000109',
+    payeeId: cousin,
+    categoryId: 'c',
+    name: 'OTRA PERSONA EJEMPLO',
+  });
+  addResult(replica, other.tx, 'evidence', { evidenceHash: hashOf(other.detail!) });
+
+  await run(other.tx);
+
+  assert.equal(payeeLocation.state.calls[0]!.trigger.privateCounterparty, true, 'neutral rows');
+
+  // A detail naming a business among the payee's transactions makes it a business.
+  replica.db.update(payee).set({ locationKind: null }).where(eq(payee.id, cousin)).run();
+  sentTo(counterpartyAccountId('977000557', 'Banco Industrial', 'gt'), {
+    docNo: '900000110',
+    date: '2026-06-10',
+    payeeId: cousin,
+    categoryId: 'c',
+    name: 'EJEMPLO STORE, S.A.',
+  });
+  await run(other.tx);
+  assert.equal(payeeLocation.state.calls[1]!.trigger.privateCounterparty, false);
 });

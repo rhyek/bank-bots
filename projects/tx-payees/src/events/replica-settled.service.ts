@@ -12,6 +12,7 @@ const REPLICATED_TABLES = new Set([
   'category_group',
   'category',
   'bank_tx',
+  'bank_tx_detail',
   'matching_rule',
   'matcher_result',
 ]);
@@ -117,6 +118,59 @@ export class ReplicaSettled {
         this.logger.info({ table, id, elapsedMs: Date.now() - started }, 'barrier settled');
       }
       return result;
+    } finally {
+      off();
+      clearInterval(poll);
+      clearTimeout(expire);
+    }
+  }
+
+  /**
+   * Run `write`, then wait until the replica shows its effect: until `landed()` holds, checked on
+   * every `row-persisted` for that row and on the same poll as `around`.
+   *
+   * For an UPDATE. `around` proves only that the row is in the replica, which an updated row always
+   * was, so it settles at once while the replica still holds the old values. Where the next job
+   * reads those values back (a payee written, then the same transaction re-run), that is not enough.
+   *
+   * `write` resolves to whether it changed anything. A compare-and-set that matched no row has
+   * nothing to wait for, and returns at once. Times out like `around`: warns, never throws.
+   */
+  async until(
+    table: string,
+    id: string,
+    write: () => Promise<boolean>,
+    landed: () => boolean,
+  ): Promise<boolean> {
+    let release!: () => void;
+    const settled = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const off = this.events.on('replica-sync.row-persisted', ({ data }) => {
+      if (data.table === table && data.id === id && landed()) {
+        release();
+      }
+    });
+    let poll: NodeJS.Timeout | undefined;
+    let expire: NodeJS.Timeout | undefined;
+    try {
+      const changed = await write();
+      if (!changed || landed()) {
+        return changed;
+      }
+      poll = setInterval(() => {
+        if (landed()) {
+          release();
+        }
+      }, POLL_MS);
+      poll.unref();
+      expire = setTimeout(() => {
+        this.reportTimeout(table, id);
+        release();
+      }, this.timeoutMs);
+      expire.unref();
+      await settled;
+      return changed;
     } finally {
       off();
       clearInterval(poll);

@@ -9,6 +9,7 @@ import {
   type PayeeLocationInput,
 } from '~/payee-location/payee-location-matcher';
 import { PayeeLocationWriter } from '~/payee-location/payee-location-writer';
+import { transferAccountCountry } from '~/payee-location/transfer-country';
 import { ReplicaDb } from '~/replica-db/replica-db.service';
 import { bankTx, payee } from '~/replica-db/replica-schema';
 
@@ -21,6 +22,43 @@ export interface PayeeLocationTrigger {
   description: string;
   ownerCountry: string | null;
   ownerLocation: string | null;
+  /**
+   * The transaction is a transfer whose bank record names a counterparty that looks like a private
+   * individual. Its payee is a person: it is recorded without asking the agent (see
+   * privateIndividualAnswer), so the person's name never reaches a web search.
+   */
+  privateCounterparty?: boolean;
+}
+
+/**
+ * The answer recorded, with no agent, for a payee that is a private individual.
+ *
+ * When the statement line says which country's bank account was paid, the payee is `remote` in that
+ * country: a person paid by transfer is paid from anywhere, so the payment must never move the
+ * owner's own location (the owner's decision of 2026-12-16; the rule is in the tx-identify skill).
+ * Otherwise `unknown`.
+ */
+export function privateIndividualAnswer(description: string): PayeeLocationAnswer {
+  const country = transferAccountCountry(description);
+  const notLookedUp = 'not looked up, so their name is never put into a web search.';
+  if (country === null) {
+    return {
+      kind: 'unknown',
+      country: null,
+      location: null,
+      confidence: 'high',
+      summary: `Paid by bank transfer to a counterparty that looks like a private individual; ${notLookedUp}`,
+    };
+  }
+  return {
+    kind: 'remote',
+    country,
+    location: null,
+    confidence: 'high',
+    summary:
+      `Paid by bank transfer into an account in ${country} (the statement line says so), to a ` +
+      `counterparty that looks like a private individual; ${notLookedUp}`,
+  };
 }
 
 /**
@@ -59,9 +97,9 @@ export class PayeeLocationService {
       return null;
     }
 
-    const answer = checkPayeeLocation(
-      await this.matcher.match(this.input(payeeId, row.name, trigger)),
-    );
+    const answer = trigger.privateCounterparty
+      ? privateIndividualAnswer(trigger.description)
+      : checkPayeeLocation(await this.matcher.match(this.input(payeeId, row.name, trigger)));
     await this.writer.record(payeeId, answer, trigger.txId);
 
     this.logger.info(

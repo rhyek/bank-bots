@@ -1,19 +1,9 @@
-import { and, asc, eq, exists, isNull, notExists, or, sql } from 'drizzle-orm';
+import { and, asc, eq, exists, inArray, isNull, notExists, or, sql } from 'drizzle-orm';
 import type { TxLocation } from '~/owner-location/tx-location';
+import { joinedDetailsSince, namesCounterparty } from '~/payee-resolver/tx-detail';
+import { automatedVerdicts, mappingState } from '~/payee-resolver/verdicts';
 import type { ReplicaDb } from '~/replica-db/replica-db.service';
 import { bankTx, matcherResult, payee } from '~/replica-db/replica-schema';
-
-/** Has the AI tier already looked at this transaction and found no payee? Terminal: see start(). */
-export function hasNoneVerdict(replica: ReplicaDb, txId: string): boolean {
-  return (
-    replica.db
-      .select({ id: matcherResult.id })
-      .from(matcherResult)
-      .where(and(eq(matcherResult.bankTxId, txId), eq(matcherResult.type, 'none')))
-      .limit(1)
-      .get() !== undefined
-  );
-}
 
 /** The most recent location lookup recorded for a transaction, if any. */
 export function lastLocation(replica: ReplicaDb, txId: string): TxLocation | null {
@@ -91,4 +81,86 @@ export function selectBacklog(
       .orderBy(asc(bankTx.createdAt), asc(bankTx.id))
       .all()
   );
+}
+
+/**
+ * The transactions a sweep has evidence work for: delivery order between Postgres and the replica
+ * is not guaranteed, and a reconnect's catch-up announces nothing, so this is what makes the
+ * outcome independent of which arrived first. A transaction dated on or after `fromDate`, not a
+ * transfer or a reconciliation row, is picked up when:
+ *
+ *   1. it is RE-OPENED: the bank detail joined to it now (its `evidence_hash`, or none) differs
+ *      from what its latest automated verdict recorded — a `none` given before the detail arrived,
+ *      a list-only detail since enriched by its detail page, a detail gone or made ambiguous;
+ *   2. its detail names a counterparty and its category-only pass is still owed: an automated
+ *      payee-only verdict gave it a payee, it has no category, and no `ai-category` or
+ *      `category-none` has seen this evidence (an interrupted pass, an agent error).
+ *
+ * Transactions with no automated verdict at all are the backlog's (no payee) or the owner's (a
+ * mapping set by hand), never this function's.
+ */
+export function selectEvidenceWork(
+  replica: ReplicaDb,
+  fromDate: string,
+): { id: string; date: string; description: string; payeeId: string | null }[] {
+  const joined = joinedDetailsSince(replica, fromDate);
+  // Rows whose last verdict saw a detail that may be gone now are candidates too.
+  const sawDetail = replica.db
+    .selectDistinct({ id: matcherResult.bankTxId })
+    .from(matcherResult)
+    .where(sql`json_extract(${matcherResult.data}, '$.evidenceHash') IS NOT NULL`)
+    .all()
+    .map((r) => r.id);
+  const candidates = [...new Set([...joined.keys(), ...sawDetail])];
+  if (candidates.length === 0) {
+    return [];
+  }
+
+  const rows = [];
+  for (const ids of chunks(candidates, 500)) {
+    rows.push(
+      ...replica.db
+        .select({
+          id: bankTx.id,
+          date: bankTx.date,
+          description: bankTx.description,
+          payeeId: bankTx.payeeId,
+          categoryId: bankTx.categoryId,
+          createdAt: bankTx.createdAt,
+        })
+        .from(bankTx)
+        .where(
+          and(
+            inArray(bankTx.id, ids),
+            isNull(bankTx.transferBankAccountId),
+            eq(bankTx.reconcile, false),
+            sql`${bankTx.date} >= ${fromDate}`,
+          ),
+        )
+        .all(),
+    );
+  }
+
+  return rows
+    .filter((tx) => {
+      const detail = joined.get(tx.id) ?? null;
+      const state = mappingState(
+        tx,
+        automatedVerdicts(replica, tx.id),
+        detail?.evidenceHash ?? null,
+      );
+      return (
+        state.reopened || (detail !== null && namesCounterparty(detail) && state.categoryPending)
+      );
+    })
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
+    .map(({ id, date, description, payeeId }) => ({ id, date, description, payeeId }));
+}
+
+function chunks<T>(arr: T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < arr.length; i += size) {
+    out.push(arr.slice(i, i + size));
+  }
+  return out;
 }

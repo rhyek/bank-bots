@@ -27,3 +27,20 @@ export const Answer = z.object({
 });
 
 export type Answer = z.infer<typeof Answer>;
+
+/**
+ * Category-only mode's answer. No payee field at all: the payee is fixed, and the schema is what
+ * keeps the agent from proposing another one.
+ */
+export const CategoryAnswer = z.object({
+  matched: z
+    .boolean()
+    .describe('true when you have chosen a category for this transaction; false to decline'),
+  categoryId: z.string().nullable().describe('A category id from the list; null if you decline'),
+  confidence: z.enum(['high', 'medium', 'low']),
+  summary: z
+    .string()
+    .describe('How you reached this answer, including what you ruled out. Kept as an audit trail.'),
+});
+
+export type CategoryAnswer = z.infer<typeof CategoryAnswer>;

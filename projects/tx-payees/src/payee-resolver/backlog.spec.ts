@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { beforeEach, test } from 'node:test';
-import { hasNoneVerdict, lastLocation, selectBacklog } from '~/payee-resolver/backlog';
+import { lastLocation, selectBacklog } from '~/payee-resolver/backlog';
 import type { ReplicaDb } from '~/replica-db/replica-db.service';
 import { addPayee, addResult, addTx, makeReplica } from '~/testing/replica';
 
@@ -109,14 +109,12 @@ test('selectBacklog: oldest-created first, ids breaking ties', () => {
   assert.deepEqual(ids(), [first, second, late]);
 });
 
-test('hasNoneVerdict and lastLocation: read the audit log by type', () => {
+test('lastLocation: reads the audit log by type', () => {
   const id = addTx(replica, 'A');
-  assert.equal(hasNoneVerdict(replica, id), false);
   assert.equal(lastLocation(replica, id), null);
 
   addResult(replica, id, 'none');
   addResult(replica, id, 'location', { ...FINAL, final: false });
   addResult(replica, id, 'location', FINAL);
-  assert.equal(hasNoneVerdict(replica, id), true);
   assert.deepEqual(lastLocation(replica, id), FINAL);
 });

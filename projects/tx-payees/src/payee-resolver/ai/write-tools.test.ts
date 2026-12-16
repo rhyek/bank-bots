@@ -3,7 +3,7 @@ import { after, before, describe, it } from 'node:test';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import type { ReplicaSettled } from '~/events/replica-settled.service';
-import { buildWriteTools } from '~/payee-resolver/ai/write-tools';
+import { buildWriteTools, postgresWriteStore } from '~/payee-resolver/ai/write-tools';
 import type { ReplicaDb } from '~/replica-db/replica-db.service';
 import * as schema from '~/replica-db/replica-schema';
 
@@ -66,7 +66,7 @@ describe('write tools — validation', () => {
         updatedAt: 'T',
       })
       .run();
-    tools = buildWriteTools({ replica, settle: noWrite });
+    tools = buildWriteTools({ replica, store: postgresWriteStore(noWrite) });
   });
   after(() => (replica as unknown as { raw: Database.Database }).raw.close());
 

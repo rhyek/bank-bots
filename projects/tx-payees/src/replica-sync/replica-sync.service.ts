@@ -1,5 +1,6 @@
 import {
   bankTx as pgBankTx,
+  bankTxDetail as pgBankTxDetail,
   category as pgCategory,
   categoryGroup as pgCategoryGroup,
   matcherResult as pgMatcherResult,
@@ -18,6 +19,7 @@ import { AppEvents } from '~/events/app-events';
 import { ReplicaDb } from '~/replica-db/replica-db.service';
 import {
   bankTx as liteBankTx,
+  bankTxDetail as liteBankTxDetail,
   category as liteCategory,
   categoryGroup as liteCategoryGroup,
   matcherResult as liteMatcherResult,
@@ -64,13 +66,15 @@ export class ReplicaSync implements OnApplicationBootstrap, OnModuleDestroy {
   private reconnectMs = 1_000;
   private startupSyncEmitted = false;
 
-  // Dependency order: payee + category before bank_tx (which references them), and matcher_result
-  // last since it references bank_tx, payee, category and matching_rule.
+  // Dependency order: payee + category before bank_tx (which references them), bank_tx_detail after
+  // bank_tx (it is joined to it), and matcher_result last since it references bank_tx, payee,
+  // category and matching_rule.
   private readonly tables: Descriptor[] = [
     { name: 'payee', pg: pgPayee, lite: litePayee },
     { name: 'category_group', pg: pgCategoryGroup, lite: liteCategoryGroup },
     { name: 'category', pg: pgCategory, lite: liteCategory },
     { name: 'bank_tx', pg: pgBankTx, lite: liteBankTx },
+    { name: 'bank_tx_detail', pg: pgBankTxDetail, lite: liteBankTxDetail },
     { name: 'matching_rule', pg: pgMatchingRule, lite: liteMatchingRule },
     { name: 'matcher_result', pg: pgMatcherResult, lite: liteMatcherResult },
   ];
@@ -129,6 +133,10 @@ export class ReplicaSync implements OnApplicationBootstrap, OnModuleDestroy {
       if (!this.startupSyncEmitted) {
         this.startupSyncEmitted = true;
         void this.events.emit('replica-sync.startup-sync-finished');
+      } else {
+        // A catch-up after a reconnect. It emits no row-persisted for what it pulled, so a
+        // consumer that reacts to rows (payee-resolver) has to sweep to see them.
+        void this.events.emit('replica-sync.resync-finished');
       }
     } finally {
       this.syncing = false;

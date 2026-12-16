@@ -1,13 +1,22 @@
+import type { TxDetail } from '~/payee-resolver/tx-detail';
+
 /** The transaction being matched. Only what every tier needs to decide. */
 export interface MatchableTx {
   id: string;
   description: string;
+  /**
+   * What the bank's history page says about this transfer, when a detail is joined to it and names
+   * the other side. The AI tier is told the counterparty (never an account number).
+   */
+  detail?: TxDetail | null;
 }
 
 /** What the AI tier created or changed while reaching its answer, plus its own account of why. */
 export interface MatcherData {
   summary: string;
   confidence?: 'high' | 'medium' | 'low';
+  /** The joined detail's `evidence_hash` the verdict saw; null when there was none. */
+  evidenceHash?: string | null;
   /** Recorded by the write tools as they fire — not self-reported by the model. */
   created?: {
     payeeId?: string | null;
@@ -44,6 +53,15 @@ export type MatchOutcome =
    */
   | { type: 'skipped'; reason: string };
 
+/**
+ * The result of a category-only pass: the payee is fixed, and only a category is chosen.
+ * `category-none` is terminal for the category until the evidence changes; `skipped` records nothing.
+ */
+export type CategoryOutcome =
+  | { type: 'ai-category'; categoryId: string; data: MatcherData }
+  | { type: 'category-none'; data?: MatcherData }
+  | { type: 'skipped'; reason: string };
+
 /** Narrowing helper: did this attempt produce a payee + category to write? */
 export function isResolved(
   outcome: MatchOutcome,
@@ -60,6 +78,16 @@ export function isResolved(
  */
 export abstract class TxAiResolver {
   abstract resolve(tx: MatchableTx): Promise<MatchOutcome>;
+
+  /**
+   * Category-only mode: the payee is fixed and must not change; choose a category for it, or
+   * decline. The agent sees no payee field and has no tool that creates a payee.
+   *
+   * Concrete so stubs that never reach it need not implement it: by default nothing ran.
+   */
+  resolveCategory(_tx: MatchableTx, _payeeId: string): Promise<CategoryOutcome> {
+    return Promise.resolve({ type: 'skipped', reason: 'category-only mode not available' });
+  }
 
   /**
    * Start a fresh spend budget. Called when the work queue drains.

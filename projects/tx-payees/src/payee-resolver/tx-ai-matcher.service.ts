@@ -7,11 +7,23 @@ import { AgentModels } from '~/agent/agent-models.service';
 import { runStructuredAgent } from '~/agent/structured-agent';
 import { ReplicaSettled } from '~/events/replica-settled.service';
 import { OwnerLocationService } from '~/owner-location/owner-location.service';
-import { Answer } from '~/payee-resolver/ai/output-schema';
-import { SYSTEM_PROMPT, buildCategoryList, buildUserPrompt } from '~/payee-resolver/ai/prompt';
+import { isPrivateCounterparty } from '~/payee-resolver/ai/counterparty-evidence';
+import { Answer, CategoryAnswer } from '~/payee-resolver/ai/output-schema';
+import {
+  CATEGORY_SYSTEM_PROMPT,
+  SYSTEM_PROMPT,
+  buildCategoryList,
+  buildCategoryPrompt,
+  buildUserPrompt,
+} from '~/payee-resolver/ai/prompt';
 import { buildReadTools } from '~/payee-resolver/ai/read-tools';
-import { buildWriteTools } from '~/payee-resolver/ai/write-tools';
-import { TxAiResolver, type MatchOutcome, type MatchableTx } from '~/payee-resolver/match-outcome';
+import { buildWriteTools, postgresWriteStore } from '~/payee-resolver/ai/write-tools';
+import {
+  TxAiResolver,
+  type CategoryOutcome,
+  type MatchOutcome,
+  type MatchableTx,
+} from '~/payee-resolver/match-outcome';
 import { ReplicaDb } from '~/replica-db/replica-db.service';
 import { bankTx, category, payee } from '~/replica-db/replica-schema';
 
@@ -93,21 +105,28 @@ export class TxAiMatcher extends TxAiResolver implements OnModuleInit {
     this.calls = 0;
   }
 
-  async resolve(tx: MatchableTx): Promise<MatchOutcome> {
-    // These three are 'skipped', never 'none' and never a thrown error. 'none' is terminal and would
-    // permanently exclude a transaction the tier never looked at; throwing would log an ERROR for
-    // every row in the backlog. A skip leaves the transaction exactly as retryable as it was found.
+  /**
+   * Why the tier cannot run now, or null when it can (and the call is counted against the budget).
+   *
+   * These are 'skipped', never 'none' and never a thrown error. 'none' is terminal and would
+   * permanently exclude a transaction the tier never looked at; throwing would log an ERROR for
+   * every row in the backlog. A skip leaves the transaction exactly as retryable as it was found.
+   */
+  private unavailable(): string | null {
     if (!this.enabled) {
-      return { type: 'skipped', reason: 'AI tier disabled (TX_AI_ENABLED=false)' };
+      return 'AI tier disabled (TX_AI_ENABLED=false)';
     }
     if (!process.env.CLAUDE_CODE_OAUTH_TOKEN) {
-      return { type: 'skipped', reason: 'no CLAUDE_CODE_OAUTH_TOKEN' };
+      return 'no CLAUDE_CODE_OAUTH_TOKEN';
     }
     if (this.calls >= this.maxPerSweep) {
-      return { type: 'skipped', reason: `sweep budget spent (${this.maxPerSweep})` };
+      return `sweep budget spent (${this.maxPerSweep})`;
     }
     this.calls += 1;
+    return null;
+  }
 
+  private readRow(txId: string) {
     const row = this.replica.db
       .select({
         description: bankTx.description,
@@ -116,16 +135,33 @@ export class TxAiMatcher extends TxAiResolver implements OnModuleInit {
         bankAccountId: bankTx.bankAccountId,
       })
       .from(bankTx)
-      .where(eq(bankTx.id, tx.id))
+      .where(eq(bankTx.id, txId))
       .get();
     if (!row) {
-      throw new Error(`transaction ${tx.id} vanished from the replica`);
+      throw new Error(`transaction ${txId} vanished from the replica`);
+    }
+    return row;
+  }
+
+  /**
+   * WebSearch, unless the transfer's counterparty looks like a private individual: then the agent
+   * gets no built-in tool at all, so their name cannot reach a search engine whatever it decides.
+   */
+  private builtins(tx: MatchableTx): string[] {
+    return isPrivateCounterparty(tx.detail) ? [] : ['WebSearch'];
+  }
+
+  async resolve(tx: MatchableTx): Promise<MatchOutcome> {
+    const skip = this.unavailable();
+    if (skip) {
+      return { type: 'skipped', reason: skip };
     }
 
+    const row = this.readRow(tx.id);
     const readTools = buildReadTools(this.replica);
     const { tools: writeTools, sideEffects } = buildWriteTools({
       replica: this.replica,
-      settle: this.settle,
+      store: postgresWriteStore(this.settle),
     });
 
     const server = createSdkMcpServer({
@@ -142,8 +178,10 @@ export class TxAiMatcher extends TxAiResolver implements OnModuleInit {
         accountNumber: row.bankAccountId,
         // Where the owner was around this date. Null when unavailable — never a reason to fail.
         location: await this.ownerLocation.describe(row.date),
+        detail: tx.detail,
       }),
       server,
+      this.builtins(tx),
     );
 
     if (!answer.matched) {
@@ -170,6 +208,76 @@ export class TxAiMatcher extends TxAiResolver implements OnModuleInit {
     };
   }
 
+  /**
+   * Category-only mode. The payee is fixed: the answer has no payee field, and the agent gets the
+   * read tools and nothing that writes, so it cannot create a payee (nor a category or a rule).
+   */
+  override async resolveCategory(tx: MatchableTx, payeeId: string): Promise<CategoryOutcome> {
+    const skip = this.unavailable();
+    if (skip) {
+      return { type: 'skipped', reason: skip };
+    }
+    const row = this.readRow(tx.id);
+    const payeeName = this.replica.db
+      .select({ name: payee.name })
+      .from(payee)
+      .where(eq(payee.id, payeeId))
+      .get()?.name;
+    if (!payeeName) {
+      throw new Error(`payee ${payeeId} does not exist`);
+    }
+    const server = createSdkMcpServer({
+      name: 'txp',
+      version: '1.0.0',
+      tools: buildReadTools(this.replica).filter((t) =>
+        ['find_similar_transactions', 'search_payees'].includes(t.name),
+      ),
+    });
+    const answer = await runStructuredAgent({
+      prompt: buildCategoryPrompt({
+        description: row.description,
+        date: row.date,
+        amountCents: row.amountCents,
+        detail: tx.detail,
+        payeeName,
+      }),
+      systemPrompt: `${CATEGORY_SYSTEM_PROMPT}\n${buildCategoryList(this.replica)}`,
+      schema: CategoryAnswer,
+      ...this.models.payeeMatcher(),
+      builtinTools: this.builtins(tx),
+      mcpServers: { txp: server },
+      maxTurns: MAX_TURNS,
+      idleTimeoutMs: idleTimeoutMs(),
+      logger: this.logger,
+    });
+    if (!answer.matched) {
+      return {
+        type: 'category-none',
+        data: { summary: answer.summary, confidence: answer.confidence },
+      };
+    }
+    if (!answer.categoryId) {
+      throw new Error('matched=true but categoryId=null');
+    }
+    this.assertCategory(answer.categoryId);
+    return {
+      type: 'ai-category',
+      categoryId: answer.categoryId,
+      data: { summary: answer.summary, confidence: answer.confidence },
+    };
+  }
+
+  private assertCategory(categoryId: string) {
+    const c = this.replica.db
+      .select({ id: category.id })
+      .from(category)
+      .where(eq(category.id, categoryId))
+      .get();
+    if (!c) {
+      throw new Error(`category ${categoryId} does not exist`);
+    }
+  }
+
   /** Both ids must resolve to real rows; a hallucinated id would violate a foreign key downstream. */
   private assertExists(payeeId: string, categoryId: string) {
     const p = this.replica.db
@@ -190,14 +298,19 @@ export class TxAiMatcher extends TxAiResolver implements OnModuleInit {
     }
   }
 
-  private run(prompt: string, server: ReturnType<typeof createSdkMcpServer>): Promise<Answer> {
+  private run(
+    prompt: string,
+    server: ReturnType<typeof createSdkMcpServer>,
+    builtinTools: string[],
+  ): Promise<Answer> {
     return runStructuredAgent({
       prompt,
       systemPrompt: `${SYSTEM_PROMPT}\n${buildCategoryList(this.replica)}`,
       schema: Answer,
       ...this.models.payeeMatcher(),
-      // Naming WebSearch leaves exactly one built-in in context; [] would remove it too.
-      builtinTools: ['WebSearch'],
+      // Naming WebSearch leaves exactly one built-in in context; [] removes it too (a private
+      // individual's transfer).
+      builtinTools,
       mcpServers: { txp: server },
       maxTurns: MAX_TURNS,
       idleTimeoutMs: idleTimeoutMs(),

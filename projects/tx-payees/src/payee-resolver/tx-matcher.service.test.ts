@@ -88,6 +88,19 @@ describe('TxMatcher', () => {
   });
   after(() => replica.raw.close());
 
+  it('never answers an anonymous deposit from history: it goes to the AI tier', async () => {
+    addRule('deposito', String.raw`\bdeposito\b`, 5);
+    addTx('DEPOSITO MIXTO', { payeeId: 'p-refund', categoryId: 'c-refund', date: '2026-06-01' });
+    const target = addTx('DEPOSITO MIXTO');
+    const before = ai.calls;
+
+    const res = await matcher.match({ id: target, description: 'DEPOSITO MIXTO' });
+    assert.equal(res.type, 'none');
+    assert.equal(ai.calls, before + 1, 'neither the exact tier nor the rule answered it');
+    assert.equal(matcher.payeeFromHistory({ id: target, description: 'DEPOSITO MIXTO' }), null);
+    replica.raw.exec(`DELETE FROM matching_rule WHERE label = 'deposito'`);
+  });
+
   it('prefers an exact description match over a regex rule', async () => {
     addRule('spotify', String.raw`\bspotify\b`, 10);
     // Both are reachable via the spotify rule; only the second matches the description exactly.

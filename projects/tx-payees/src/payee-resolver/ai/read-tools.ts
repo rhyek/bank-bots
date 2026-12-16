@@ -171,6 +171,58 @@ function json(value: unknown) {
 }
 
 /**
+ * What search_payees answers with: each payee whose name contains `query`, how its transactions
+ * spread over trailing country codes, the category of its most recent categorized transaction, and
+ * its own place.
+ */
+export function findPayees(replica: ReplicaDb, query: string, limit: number) {
+  const payees = replica.db
+    .select({
+      id: payee.id,
+      name: payee.name,
+      country: payee.country,
+      location: payee.location,
+      locationKind: payee.locationKind,
+    })
+    .from(payee)
+    .where(sql`lower(${payee.name}) LIKE ${'%' + query.toLowerCase() + '%'}`)
+    .limit(limit)
+    .all();
+
+  const rows = payees.map((p) => {
+    const txs = replica.db
+      .select({ description: bankTx.description })
+      .from(bankTx)
+      .where(eq(bankTx.payeeId, p.id))
+      .all();
+    const countries = [...new Set(txs.map((t) => trailingCountry(t.description)))]
+      .filter((c): c is string => c !== null)
+      .sort();
+    // The owner's rule for transfers: a payee paid before is, by default, paid for the same
+    // thing. The agent is told to use this when it settles on an existing payee.
+    const last = replica.db
+      .select({ id: category.id, name: category.name })
+      .from(bankTx)
+      .innerJoin(category, eq(category.id, bankTx.categoryId))
+      .where(eq(bankTx.payeeId, p.id))
+      .orderBy(sql`${bankTx.date} DESC`, sql`${bankTx.id} DESC`)
+      .limit(1)
+      .get();
+    return {
+      id: p.id,
+      name: p.name,
+      txCount: txs.length,
+      countries,
+      lastCategory: last ? { categoryId: last.id, name: last.name } : null,
+      locationKind: p.locationKind,
+      country: p.country,
+      location: p.location,
+    };
+  });
+  return rows;
+}
+
+/**
  * The agent's read surface over the local replica.
  *
  * All four are readOnlyHint so the SDK may run them in parallel, and none of them accepts raw SQL —
@@ -213,6 +265,7 @@ export function buildReadTools(replica: ReplicaDb) {
     'Find existing payees by name. Returns each one with how many transactions it has and the ' +
       'distinct trailing country codes seen across them — use that to tell a global brand billed ' +
       'through several countries (one payee) from a company with separate national entities. ' +
+      'lastCategory is the category of its most recent categorized transaction, or null. ' +
       'Also returns where the payee itself is, once that has been looked up: locationKind is ' +
       '"local" (one place, named in location), "chain" (branches in one country), "remote" ' +
       '(online or global; country is its head office) or "unknown"; null means not looked up yet.',
@@ -221,38 +274,7 @@ export function buildReadTools(replica: ReplicaDb) {
       limit: z.number().int().min(1).max(50).default(20),
     },
     async (args) => {
-      const payees = replica.db
-        .select({
-          id: payee.id,
-          name: payee.name,
-          country: payee.country,
-          location: payee.location,
-          locationKind: payee.locationKind,
-        })
-        .from(payee)
-        .where(sql`lower(${payee.name}) LIKE ${'%' + args.query.toLowerCase() + '%'}`)
-        .limit(args.limit)
-        .all();
-
-      const rows = payees.map((p) => {
-        const txs = replica.db
-          .select({ description: bankTx.description })
-          .from(bankTx)
-          .where(eq(bankTx.payeeId, p.id))
-          .all();
-        const countries = [...new Set(txs.map((t) => trailingCountry(t.description)))]
-          .filter((c): c is string => c !== null)
-          .sort();
-        return {
-          id: p.id,
-          name: p.name,
-          txCount: txs.length,
-          countries,
-          locationKind: p.locationKind,
-          country: p.country,
-          location: p.location,
-        };
-      });
+      const rows = findPayees(replica, args.query, args.limit);
       return json({ count: rows.length, payees: rows });
     },
     { annotations: { readOnlyHint: true } },

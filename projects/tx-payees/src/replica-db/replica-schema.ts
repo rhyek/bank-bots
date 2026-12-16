@@ -1,6 +1,6 @@
 import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 
-// SQLite mirror of the three replicated Postgres tables. Kept intentionally close to the PG shape —
+// SQLite mirror of the replicated Postgres tables. Kept intentionally close to the PG shape —
 // the same camelCase property keys as @bank-bots/db, so a Postgres row upserts straight in with no
 // remapping. Columns that reference tables we do NOT replicate (bank_account_id, group_id,
 // transfer_bank_account_id) are plain text here: no FK, no join target. Timestamps are stored as the
@@ -52,6 +52,32 @@ export const bankTx = sqliteTable('bank_tx', {
   country: text('country'),
   location: text('location'),
   reconcile: integer('reconcile', { mode: 'boolean' }).notNull(),
+  createdAt: text('created_at').notNull(),
+  updatedAt: text('updated_at').notNull(),
+});
+
+// What a bank's own history page says about a transfer (`bank_tx_detail`, written by scrape-txs).
+// Joined to its statement row by `joinDetails` from @bank-bots/db, in JS, whenever it is used: the
+// join is one-to-one and a row scraped later can make it ambiguous, so it is never stored.
+//
+// A subset of the Postgres columns: what matching uses. The printed `counterparty_account`, the raw
+// page `data`, `status` and `occurred_at` stay in Postgres; `counterparty_account_id` (the canonical
+// id) is all matching compares, and no account number is ever put in a prompt.
+export const bankTxDetail = sqliteTable('bank_tx_detail', {
+  id: text('id').primaryKey(),
+  bankAccountId: text('bank_account_id').notNull(),
+  source: text('source').notNull(),
+  reference: text('reference').notNull(),
+  direction: text('direction').notNull(),
+  date: text('date').notNull(),
+  amountCents: integer('amount_cents').notNull(),
+  transferType: text('transfer_type'),
+  counterpartyName: text('counterparty_name'),
+  counterpartyBank: text('counterparty_bank'),
+  counterpartyAccountId: text('counterparty_account_id'),
+  memo: text('memo'),
+  evidenceHash: text('evidence_hash').notNull(),
+  detailFetchedAt: text('detail_fetched_at'),
   createdAt: text('created_at').notNull(),
   updatedAt: text('updated_at').notNull(),
 });
@@ -133,6 +159,24 @@ CREATE TABLE IF NOT EXISTS bank_tx (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS bank_tx_detail (
+  id TEXT PRIMARY KEY,
+  bank_account_id TEXT NOT NULL,
+  source TEXT NOT NULL,
+  reference TEXT NOT NULL,
+  direction TEXT NOT NULL,
+  date TEXT NOT NULL,
+  amount_cents INTEGER NOT NULL,
+  transfer_type TEXT,
+  counterparty_name TEXT,
+  counterparty_bank TEXT,
+  counterparty_account_id TEXT,
+  memo TEXT,
+  evidence_hash TEXT NOT NULL,
+  detail_fetched_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS matching_rule (
   id TEXT PRIMARY KEY,
   label TEXT NOT NULL,
@@ -159,6 +203,12 @@ CREATE INDEX IF NOT EXISTS category_group_updated_at ON category_group (updated_
 CREATE INDEX IF NOT EXISTS category_updated_at ON category (updated_at);
 CREATE INDEX IF NOT EXISTS bank_tx_updated_at ON bank_tx (updated_at);
 CREATE INDEX IF NOT EXISTS matching_rule_updated_at ON matching_rule (updated_at);
+CREATE INDEX IF NOT EXISTS bank_tx_detail_updated_at ON bank_tx_detail (updated_at);
+-- The join looks details up by account and date, and the counterparty tier by counterparty.
+CREATE INDEX IF NOT EXISTS bank_tx_detail_account_date ON bank_tx_detail (bank_account_id, date);
+CREATE INDEX IF NOT EXISTS bank_tx_detail_counterparty ON bank_tx_detail (counterparty_account_id);
+-- The join and the transfer rules read an account's statement rows by date.
+CREATE INDEX IF NOT EXISTS bank_tx_account_date ON bank_tx (bank_account_id, date);
 -- payee-resolver's hot paths: the backlog sweep filters on payee_id, and the exact tier looks up by
 -- description.
 CREATE INDEX IF NOT EXISTS bank_tx_payee_id ON bank_tx (payee_id);
@@ -175,6 +225,7 @@ CREATE INDEX IF NOT EXISTS matcher_result_bank_tx_id ON matcher_result (bank_tx_
 export const DROP_SCHEMA_SQL = `
 DROP TABLE IF EXISTS matcher_result;
 DROP TABLE IF EXISTS matching_rule;
+DROP TABLE IF EXISTS bank_tx_detail;
 DROP TABLE IF EXISTS bank_tx;
 DROP TABLE IF EXISTS category;
 DROP TABLE IF EXISTS category_group;

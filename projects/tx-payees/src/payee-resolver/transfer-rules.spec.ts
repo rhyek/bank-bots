@@ -37,6 +37,9 @@ function context(...rows: TransferTx[]): TransferContext {
     accounts: [CHECKING, SAVINGS, BAC],
     rowsOn: (accountId, date) =>
       rows.filter((r) => r.bankAccountId === accountId && r.date === date),
+    rowsBetween: (accountId, from, to) =>
+      rows.filter((r) => r.bankAccountId === accountId && r.date >= from && r.date <= to),
+    detailOf: () => null,
   };
 }
 

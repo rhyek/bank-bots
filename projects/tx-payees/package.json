@@ -3,17 +3,19 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "start": "node --import @swc-node/register/esm-register src/main.ts",
-    "seed-matching-rules": "node --import @swc-node/register/esm-register src/payee-resolver/seed-matching-rules.ts",
-    "test": "node --import @swc-node/register/esm-register --test --test-isolation=none 'src/**/*.{spec,test}.ts'",
-    "typecheck": "tsc --noEmit"
+    "start": "node --import @oxc-node/core/register src/main.ts",
+    "seed-matching-rules": "node --import @oxc-node/core/register src/payee-resolver/seed-matching-rules.ts",
+    "assign": "node --import @oxc-node/core/register src/payee-resolver/assign.ts",
+    "test": "node --import @oxc-node/core/register --test --test-isolation=none 'src/**/*.{spec,test}.ts'",
+    "typecheck": "tsc --noEmit",
+    "eval:agents": "node --import @oxc-node/core/register src/evals/run-agent-evals.ts"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.289",
     "@bank-bots/db": "workspace:*",
-    "@nestjs/common": "^12.1.2",
-    "@nestjs/core": "^12.1.2",
-    "@nestjs/platform-express": "^12.1.2",
+    "@nestjs/common": "^12.4.0",
+    "@nestjs/core": "^12.4.0",
+    "@nestjs/platform-express": "^12.4.0",
     "@rhyek/nestjs-utils": "workspace:*",
     "better-sqlite3": "^12.11.1",
     "drizzle-orm": "^0.45.2",
@@ -27,13 +29,12 @@
     "zod": "^4.4.3"
   },
   "devDependencies": {
-    "@swc-node/register": "^1.11.1",
-    "@swc/core": "^1.15.43",
+    "@oxc-node/core": "^1.0.1",
     "@types/better-sqlite3": "^7.6.13",
     "@types/express": "^5.0.6",
     "@types/node": "^26.1.1",
     "@types/pg": "^8.20.0",
     "@types/uuid": "^11.0.0",
-    "typescript": "~6.0.3"
+    "typescript": "~7.0.2"
   }
 }

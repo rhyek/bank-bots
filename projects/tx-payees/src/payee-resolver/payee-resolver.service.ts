@@ -7,12 +7,20 @@ import { windowDates } from '~/location/location-day';
 import { OwnerLocationService } from '~/owner-location/owner-location.service';
 import { WINDOW_DAYS, sameTxLocation, type TxLocation } from '~/owner-location/tx-location';
 import { PayeeLocationService } from '~/payee-location/payee-location.service';
-import { hasNoneVerdict, lastLocation, selectBacklog } from '~/payee-resolver/backlog';
+import { isPrivateCounterparty } from '~/payee-resolver/ai/counterparty-evidence';
+import { lastLocation, selectBacklog, selectEvidenceWork } from '~/payee-resolver/backlog';
 import { TxAiResolver, isResolved, type MatchOutcome } from '~/payee-resolver/match-outcome';
-import { MatchWriter } from '~/payee-resolver/match-writer.service';
+import { MatchWriter, type VerdictRow } from '~/payee-resolver/match-writer.service';
 import { TransferMatcher } from '~/payee-resolver/transfer-matcher.service';
 import type { TransferTx } from '~/payee-resolver/transfer-rules';
-import { TxMatcher } from '~/payee-resolver/tx-matcher.service';
+import {
+  candidateTxIdsOf,
+  joinedDetailOf,
+  namesCounterparty,
+  type TxDetail,
+} from '~/payee-resolver/tx-detail';
+import { TxMatcher, type PayeeFinding } from '~/payee-resolver/tx-matcher.service';
+import { automatedVerdicts, mappingState, type MappingState } from '~/payee-resolver/verdicts';
 import { ReplicaDb } from '~/replica-db/replica-db.service';
 import { bankTx, category, matchingRule, payee } from '~/replica-db/replica-schema';
 
@@ -36,6 +44,7 @@ interface TxRow {
   description: string;
   amountCents: number;
   payeeId: string | null;
+  categoryId: string | null;
   transferBankAccountId: string | null;
   reconcile: boolean;
   country: string | null;
@@ -49,6 +58,9 @@ interface TxRow {
 //      a transfer has no payee and is not located              (transfer-rules.ts; no agent)
 //   1. make sure the days of its ten-day window are resolved   (owner-location; may run an agent)
 //   2. match a payee: exact, rule, then the AI tier            (skipped when it already has one)
+//      — or, when a bank detail joined to it names the counterparty, the counterparty regime:
+//      payee from the counterparty tier, else payee only from exact/rule, then the AI tier for the
+//      category alone (or in full when no payee was found). See matchWithCounterparty.
 //   3. look up its location among those days, and record it     (no agent)
 //   4. if its payee's own place is unknown, look that up        (payee-location; runs an agent)
 //      and, once it is known, redo step 3 for that payee's transactions
@@ -58,12 +70,22 @@ interface TxRow {
 //
 // Work arrives entirely through AppEvents, so this module has no reference to replica-sync:
 //   - 'replica-sync.startup-sync-finished' triggers the backlog sweep
-//   - 'replica-sync.row-persisted'          queues a freshly scraped transaction (inserts only)
+//   - 'replica-sync.resync-finished'       sweeps again after a reconnect's catch-up
+//   - 'replica-sync.row-persisted'          queues a freshly scraped transaction (inserts only), and
+//                                           the statement rows a persisted bank_tx_detail may join
 // Both funnel into enqueue(). Concurrency is 1, so jobs run strictly in order.
 @Injectable()
 export class PayeeResolver implements OnModuleInit, OnModuleDestroy {
   readonly queue = new PQueue({ concurrency: 1 });
+  /** Queued and not started. Re-enqueueing one is a no-op: it reads its state when it runs. */
   private readonly pending = new Set<string>();
+  /** The one transaction being processed, if any. */
+  private running: string | null = null;
+  /**
+   * Re-enqueued while being processed: its evidence may have changed after it was read (a detail
+   * persisted during an agent call), so it runs again once the current pass ends.
+   */
+  private readonly dirty = new Set<string>();
   private readonly unsubscribes: (() => void)[] = [];
   private started = false;
   private resweep: NodeJS.Timeout | undefined;
@@ -116,7 +138,17 @@ export class PayeeResolver implements OnModuleInit, OnModuleDestroy {
       this.events.on('replica-sync.startup-sync-finished', () => {
         this.start();
       }),
+      // A reconnect's catch-up emits no row-persisted for what it pulled, details included.
+      this.events.on('replica-sync.resync-finished', () => {
+        if (this.started) {
+          this.sweep();
+        }
+      }),
       this.events.on('replica-sync.row-persisted', ({ data }) => {
+        if (data.table === 'bank_tx_detail' && data.op !== 'delete') {
+          this.onDetail(data.id);
+          return;
+        }
         // Inserts only. A scraped transaction always arrives unmapped, so an insert means real
         // work. An *update* to a still-unmapped row (a re-scrape changing amount_cents, say)
         // deliberately does not re-queue it — the next startup sweep picks it up. Note this filter
@@ -245,6 +277,18 @@ export class PayeeResolver implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * A bank detail was written or enriched: every statement row it could join is looked at again —
+   * the one it now matches, and any whose earlier match it has just made ambiguous. Delivery order
+   * between the two tables is not guaranteed, so the row may also arrive later; its own insert
+   * queues it then.
+   */
+  private onDetail(detailId: string) {
+    for (const txId of candidateTxIdsOf(this.replica, detailId)) {
+      this.enqueue(txId);
+    }
+  }
+
+  /**
    * Begin sweeping: once now, then daily. Runs on 'replica-sync.startup-sync-finished' — matching
    * against a half-populated replica would copy from incomplete history.
    * Idempotent: a second call is a no-op.
@@ -257,6 +301,26 @@ export class PayeeResolver implements OnModuleInit, OnModuleDestroy {
     this.sweep();
     this.resweep = setInterval(() => this.sweep(), RESWEEP_MS);
     this.resweep.unref();
+  }
+
+  private sweepRunning = false;
+
+  /**
+   * One sweep on request (`POST /payee-resolver/sweep`, what the daily scheduled run calls): queue
+   * it, then resolve once the queue is empty — every transfer, payee, category and location step it
+   * led to has finished. One at a time: a second call while one runs throws `SweepInProgress`.
+   */
+  async runSweep(): Promise<void> {
+    if (this.sweepRunning) {
+      throw new SweepInProgress();
+    }
+    this.sweepRunning = true;
+    try {
+      this.sweep();
+      await this.queue.onIdle();
+    } finally {
+      this.sweepRunning = false;
+    }
   }
 
   /**
@@ -273,11 +337,25 @@ export class PayeeResolver implements OnModuleInit, OnModuleDestroy {
     void this.queue.add(() => this.markTransfers());
 
     const withLocation = this.ownerLocation.enabled;
-    const rows = selectBacklog(this.replica, FROM_DATE, withLocation);
+    const backlog = selectBacklog(this.replica, FROM_DATE, withLocation);
+    // Transactions whose joined bank detail changed since their latest automated verdict, or whose
+    // category-only pass is still owed. Most already have a payee and a final location, so the
+    // backlog above would not select them.
+    const inBacklog = new Set(backlog.map((r) => r.id));
+    const evidence = selectEvidenceWork(this.replica, FROM_DATE).filter(
+      (r) => !inBacklog.has(r.id),
+    );
+    const rows = [...backlog, ...evidence];
     const unmapped = rows.filter((r) => r.payeeId === null).length;
-    // Whatever is not `withoutPayee` was selected for a location step.
+    // Whatever is not `withoutPayee` or `evidence` was selected for a location step.
     this.logger.info(
-      { transactions: rows.length, since: FROM_DATE, withoutPayee: unmapped, withLocation },
+      {
+        transactions: rows.length,
+        since: FROM_DATE,
+        withoutPayee: unmapped,
+        evidence: evidence.length,
+        withLocation,
+      },
       'backlog',
     );
     if (rows.length === 0) {
@@ -300,9 +378,16 @@ export class PayeeResolver implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  /** Queue a transaction. Safe to call repeatedly — duplicates are ignored. */
+  /**
+   * Queue a transaction. Safe to call repeatedly: one already queued is not queued twice, and one
+   * being processed right now is marked dirty and runs once more when it finishes.
+   */
   enqueue(txId: string) {
     if (this.pending.has(txId)) {
+      return;
+    }
+    if (this.running === txId) {
+      this.dirty.add(txId);
       return;
     }
     this.pending.add(txId);
@@ -319,6 +404,7 @@ export class PayeeResolver implements OnModuleInit, OnModuleDestroy {
         description: bankTx.description,
         amountCents: bankTx.amountCents,
         payeeId: bankTx.payeeId,
+        categoryId: bankTx.categoryId,
         transferBankAccountId: bankTx.transferBankAccountId,
         reconcile: bankTx.reconcile,
         country: bankTx.country,
@@ -330,6 +416,8 @@ export class PayeeResolver implements OnModuleInit, OnModuleDestroy {
   }
 
   private async process(txId: string) {
+    this.pending.delete(txId);
+    this.running = txId;
     try {
       // Re-read rather than trusting the enqueue-time state: the row may have been mapped, changed,
       // or deleted between being queued and being run.
@@ -353,23 +441,247 @@ export class PayeeResolver implements OnModuleInit, OnModuleDestroy {
         await this.ownerLocation.ensurePlaces([tx.description]);
       }
 
-      // 2. A 'none' verdict is terminal, and since the sweep now also selects for location it has
-      //    to be honored here: a transaction the AI tier gave up on is still located, not re-asked.
-      let payeeId = tx.payeeId;
-      if (payeeId == null && !hasNoneVerdict(this.replica, txId)) {
-        payeeId = await this.matchPayee(tx);
-      }
+      // 2. The evidence is read now, not at enqueue time: a detail persisted since then counts.
+      const detail = joinedDetailOf(this.replica, tx.id);
+      const state = mappingState(
+        tx,
+        automatedVerdicts(this.replica, tx.id),
+        detail?.evidenceHash ?? null,
+      );
+      const payeeId =
+        detail && namesCounterparty(detail)
+          ? await this.matchWithCounterparty(tx, detail, state)
+          : await this.matchWithoutCounterparty(tx, detail, state);
 
       // 3 + 4.
       if (withLocation) {
-        await this.locate(tx, payeeId);
+        await this.locate(tx, payeeId, detail);
       }
     } catch (err) {
       // One bad row must not stall the backlog, so failures are logged and dropped; the transaction
       // keeps whatever it is missing and is retried on the next sweep.
       this.logger.error({ error: err as Error, txId }, 'could not process transaction');
     } finally {
-      this.pending.delete(txId);
+      this.running = null;
+      if (this.dirty.delete(txId)) {
+        this.enqueue(txId);
+      }
+    }
+  }
+
+  /**
+   * Step 2 for a transaction with no counterparty evidence: the three tiers, as always. A `none`
+   * verdict that saw the same evidence is terminal — honored here too, because the same transaction
+   * is still selected to be located. A re-opened one (a detail joined since, or gone) is asked again
+   * when it still has no payee; one that has a payee keeps it, as nothing names a counterparty that
+   * could contradict it, and an `evidence` row records that it was looked at.
+   */
+  private async matchWithoutCounterparty(
+    tx: TxRow,
+    detail: TxDetail | null,
+    state: MappingState,
+  ): Promise<string | null> {
+    const evidenceHash = detail?.evidenceHash ?? null;
+    if (tx.payeeId != null) {
+      if (state.reopened) {
+        await this.writer.recordVerdict(tx.id, { type: 'evidence', data: { evidenceHash } });
+      }
+      return tx.payeeId;
+    }
+    if (state.declined) {
+      return null;
+    }
+    return this.matchPayee(tx, null, evidenceHash);
+  }
+
+  /**
+   * Step 2 for a transaction whose joined bank detail names the other side of a transfer.
+   *
+   * No tier copies a category here: the same person is paid for different reasons. So:
+   *   a. `counterparty`: the payee of the most recent mapping whose detail names the same
+   *      counterparty account in the same direction — payee only;
+   *   b. otherwise exact / rule — payee only;
+   *   c. then the AI tier for the category alone, the payee fixed; or, when a and b found no payee,
+   *      the AI tier in full.
+   *
+   * A payee or category set by hand is never changed. An automated payee is replaced only when the
+   * evidence is new (the transaction is re-opened) and the counterparty tier names a different
+   * payee (owner decision 2); its category is cleared for a category-only pass, unless that
+   * category was set by hand, in which case nothing changes.
+   */
+  private async matchWithCounterparty(
+    tx: TxRow,
+    detail: TxDetail,
+    state: MappingState,
+  ): Promise<string | null> {
+    const evidenceHash = detail.evidenceHash;
+    const matchable = { id: tx.id, description: tx.description, detail };
+
+    if (tx.payeeId == null) {
+      if (state.declined) {
+        return null;
+      }
+      const found =
+        this.matcher.payeeFromCounterparty(matchable, detail) ??
+        this.matcher.payeeFromHistory(matchable);
+      if (!found) {
+        return this.matchPayee(tx, detail, evidenceHash);
+      }
+      if (
+        !(await this.writer.applyPayee(
+          tx.id,
+          found.payeeId,
+          this.findingVerdict(found, evidenceHash),
+        ))
+      ) {
+        this.logger.warn({ txId: tx.id }, 'payee set meanwhile; left alone');
+        return null;
+      }
+      this.logFinding(tx, found);
+      await this.matchCategory(tx, found.payeeId, detail);
+      return found.payeeId;
+    }
+
+    if (state.reopened) {
+      const handCategory = tx.categoryId != null && !state.categoryAutomated;
+      const found =
+        state.payeeAutomated && !handCategory
+          ? this.matcher.payeeFromCounterparty(matchable, detail)
+          : null;
+      if (found && found.payeeId !== tx.payeeId) {
+        const replaced = { payeeId: tx.payeeId, categoryId: tx.categoryId };
+        const verdict = this.findingVerdict(found, evidenceHash, {
+          ...replaced,
+          verdictId: state.payeeVerdict?.id ?? null,
+        });
+        if (!(await this.writer.replacePayee(tx.id, replaced, found.payeeId, verdict))) {
+          this.logger.warn({ txId: tx.id }, 'mapping changed meanwhile; left alone');
+          return tx.payeeId;
+        }
+        this.logFinding(tx, found, replaced.payeeId);
+        await this.matchCategory(tx, found.payeeId, detail);
+        return found.payeeId;
+      }
+      // Nothing may change, or nothing contradicts what is there. Recorded, so the transaction is
+      // not re-opened by the same evidence on every sweep. Assigns nothing: a hand-set payee stays
+      // hand-set.
+      await this.writer.recordVerdict(tx.id, { type: 'evidence', data: { evidenceHash } });
+    }
+
+    if (state.categoryPending) {
+      await this.matchCategory(tx, tx.payeeId, detail);
+    }
+    return tx.payeeId;
+  }
+
+  private findingVerdict(
+    found: PayeeFinding,
+    evidenceHash: string,
+    replaced?: { payeeId: string; categoryId: string | null; verdictId: string | null },
+  ): VerdictRow {
+    return {
+      type: found.type,
+      payeeId: found.payeeId,
+      categoryId: null,
+      sourceTxId: found.sourceTxId,
+      matchingRuleId: found.type === 'rule' ? found.ruleId : null,
+      data:
+        found.type === 'counterparty'
+          ? { detailId: found.detailId, sourceTxId: found.sourceTxId, evidenceHash, replaced }
+          : { evidenceHash, payeeOnly: true },
+    };
+  }
+
+  private logFinding(tx: TxRow, found: PayeeFinding, replacedPayeeId?: string) {
+    this.logger.info(
+      {
+        txId: tx.id,
+        description: tx.description,
+        amount: tx.amountCents / 100,
+        type: found.type,
+        payeeId: found.payeeId,
+        payeeName: this.nameOf(payee, found.payeeId),
+        replacedPayeeId,
+      },
+      replacedPayeeId ? 'payee replaced by counterparty evidence' : 'payee decision',
+    );
+  }
+
+  /**
+   * The category-only pass: the payee is fixed and the AI tier chooses a category, or declines
+   * (`category-none`, terminal for the category until the evidence changes). An error writes
+   * nothing, so the next sweep selects the transaction again (selectEvidenceWork).
+   */
+  private async matchCategory(tx: TxRow, payeeId: string, detail: TxDetail) {
+    const evidenceHash = detail.evidenceHash;
+    // The payee's last category, when it has one (owner's call, 2026-12-15); the AI only otherwise.
+    const last = this.matcher.lastCategoryOfPayee(payeeId, tx.id);
+    if (last) {
+      const verdict = {
+        type: 'payee-category',
+        categoryId: last.categoryId,
+        sourceTxId: last.sourceTxId,
+        data: { evidenceHash, sourceTxId: last.sourceTxId },
+      };
+      if (!(await this.writer.applyCategory(tx.id, payeeId, last.categoryId, verdict))) {
+        this.logger.warn({ txId: tx.id }, 'mapping changed meanwhile; category left alone');
+        return;
+      }
+      this.logger.info(
+        {
+          txId: tx.id,
+          description: tx.description,
+          payeeId,
+          categoryId: last.categoryId,
+          categoryName: this.nameOf(category, last.categoryId),
+          sourceTxId: last.sourceTxId,
+        },
+        'category copied from the payee',
+      );
+      return;
+    }
+    try {
+      const outcome = await this.ai.resolveCategory(
+        { id: tx.id, description: tx.description, detail },
+        payeeId,
+      );
+      if (outcome.type === 'skipped') {
+        this.skipped += 1;
+        this.skipReason = outcome.reason;
+        return;
+      }
+      if (outcome.type === 'ai-category') {
+        const verdict = {
+          type: 'ai-category',
+          categoryId: outcome.categoryId,
+          data: { ...outcome.data, evidenceHash },
+        };
+        if (!(await this.writer.applyCategory(tx.id, payeeId, outcome.categoryId, verdict))) {
+          this.logger.warn({ txId: tx.id }, 'mapping changed meanwhile; category left alone');
+          return;
+        }
+      } else {
+        await this.writer.recordVerdict(tx.id, {
+          type: 'category-none',
+          data: { ...outcome.data, evidenceHash },
+        });
+      }
+      this.logger.info(
+        {
+          txId: tx.id,
+          description: tx.description,
+          amount: tx.amountCents / 100,
+          type: outcome.type,
+          payeeId,
+          categoryId: outcome.type === 'ai-category' ? outcome.categoryId : undefined,
+          categoryName:
+            outcome.type === 'ai-category' ? this.nameOf(category, outcome.categoryId) : undefined,
+          summary: outcome.data?.summary || undefined,
+        },
+        'category decision',
+      );
+    } catch (err) {
+      this.logger.error({ error: err as Error, txId: tx.id }, 'could not choose a category');
     }
   }
 
@@ -416,10 +728,20 @@ export class PayeeResolver implements OnModuleInit, OnModuleDestroy {
     return true;
   }
 
-  /** Step 2. Resolves to the payee the transaction now has, or null when it still has none. */
-  private async matchPayee(tx: TxRow): Promise<string | null> {
+  /**
+   * The three tiers, or with `detail` the AI tier alone in full mode (tiers 1 and 2 already ran
+   * payee-only). Resolves to the payee the transaction now has, or null when it still has none.
+   */
+  private async matchPayee(
+    tx: TxRow,
+    detail: TxDetail | null,
+    evidenceHash: string | null,
+  ): Promise<string | null> {
     try {
-      const outcome = await this.matcher.match({ id: tx.id, description: tx.description });
+      const matchable = { id: tx.id, description: tx.description, detail };
+      const outcome = detail
+        ? await this.ai.resolve(matchable)
+        : await this.matcher.match(matchable);
 
       // Never examined (tier off, no token, budget spent). Leave no trace: recording it would make
       // the transaction look permanently unanswerable. Debug level because it is expected and
@@ -434,14 +756,15 @@ export class PayeeResolver implements OnModuleInit, OnModuleDestroy {
         return null;
       }
 
+      // Recorded for every tier that actually ran, including 'none'. A 'none' row is the terminal
+      // marker that stops this transaction being re-asked on every sweep; see selectBacklog. A
+      // resolved one is written with its verdict, in one transaction.
       if (isResolved(outcome)) {
-        await this.writer.applyMatch(tx.id, outcome.payeeId, outcome.categoryId);
+        await this.writer.applyMatch(tx.id, outcome, evidenceHash);
+      } else {
+        await this.writer.recordResult(tx.id, outcome, evidenceHash);
       }
       this.logOutcome(tx, outcome);
-
-      // Recorded for every tier that actually ran, including 'none'. A 'none' row is the terminal
-      // marker that stops this transaction being re-asked on every sweep; see selectBacklog.
-      await this.writer.recordResult(tx.id, outcome);
       return isResolved(outcome) ? outcome.payeeId : null;
     } catch (err) {
       // The transaction stays unmapped and is retried on the next sweep. It is still located.
@@ -468,7 +791,7 @@ export class PayeeResolver implements OnModuleInit, OnModuleDestroy {
    * Steps 3 and 4. A failure here is logged and nothing more: whatever was not written stays
    * unwritten, nothing terminal is recorded, and the next sweep picks the transaction up again.
    */
-  private async locate(tx: TxRow, payeeId: string | null) {
+  private async locate(tx: TxRow, payeeId: string | null, detail: TxDetail | null) {
     try {
       const txPayee = payeeId ? this.readPayee(payeeId) : undefined;
       const location = await this.lookUp(tx, txPayee ?? null);
@@ -483,6 +806,7 @@ export class PayeeResolver implements OnModuleInit, OnModuleDestroy {
         description: tx.description,
         ownerCountry: location.country,
         ownerLocation: location.location,
+        privateCounterparty: this.onlyPrivateCounterparties(txPayee.id, detail),
       });
 
       // Step 3 ran before the payee's place was known, so it could not use it. A physical business
@@ -523,6 +847,27 @@ export class PayeeResolver implements OnModuleInit, OnModuleDestroy {
     return location;
   }
 
+  /**
+   * Was this payee created from a private individual's transfers? True when the triggering
+   * transaction's counterparty looks like one, and no transaction of the payee is joined to a
+   * detail naming anyone else. A transaction with no detail at all says nothing either way (BAC's
+   * history reaches back about six months, and Banco Industrial has none), so it is neutral.
+   */
+  private onlyPrivateCounterparties(payeeId: string, detail: TxDetail | null): boolean {
+    if (!isPrivateCounterparty(detail)) {
+      return false;
+    }
+    const ids = this.replica.db
+      .select({ id: bankTx.id })
+      .from(bankTx)
+      .where(eq(bankTx.payeeId, payeeId))
+      .all();
+    return ids.every(({ id }) => {
+      const other = joinedDetailOf(this.replica, id);
+      return other === null || isPrivateCounterparty(other);
+    });
+  }
+
   private async relocatePayee(payeeId: string) {
     const txPayee = this.readPayee(payeeId);
     if (!txPayee) {
@@ -545,5 +890,13 @@ export class PayeeResolver implements OnModuleInit, OnModuleDestroy {
         await this.lookUp(tx, txPayee);
       }
     }
+  }
+}
+
+/** A requested sweep while another requested sweep is still running. */
+export class SweepInProgress extends Error {
+  override name = 'SweepInProgress';
+  constructor() {
+    super('a sweep is already running');
   }
 }
