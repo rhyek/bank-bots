@@ -1,7 +1,8 @@
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { useState } from 'react';
+import { DataTable, DataTableHeader } from '~/components/ui-kit/data-table';
+import { Money } from '~/components/ui-kit/money';
 import { Skeleton } from '~/components/ui/skeleton';
-import { formatCents } from '~/lib/format';
 import { cn } from '~/lib/utils';
 import type { MonthSummary, SpendingBucket } from '~/server/queries/spending';
 
@@ -36,11 +37,11 @@ export function CategoryTable({
     });
 
   return (
-    <div className="min-h-0 flex-1 overflow-auto rounded-md border">
-      <div className="sticky top-0 z-10 grid grid-cols-[1fr_140px] items-center gap-3 border-b bg-background px-3 py-2 text-xs font-medium tracking-wide text-muted-foreground uppercase">
+    <DataTable className="min-h-0 flex-1">
+      <DataTableHeader className="grid-cols-[1fr_140px]">
         <div>Category</div>
         <div className="text-right">Activity</div>
-      </div>
+      </DataTableHeader>
 
       {!summary ? (
         <SkeletonRows />
@@ -94,7 +95,7 @@ export function CategoryTable({
           )}
         </>
       )}
-    </div>
+    </DataTable>
   );
 }
 
@@ -149,7 +150,7 @@ function Row({
         onClick={onDrill}
         className="rounded-sm py-2 text-right tabular-nums underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
       >
-        {formatCents(cents)}
+        <Money cents={cents} />
       </button>
     </div>
   );

@@ -136,20 +136,20 @@ itself a `notFoundComponent`: a thrown `notFound()` would then replace that layo
 After changing any of this, check one top-level and one nested unknown URL: both 404, each with the
 sidebar exactly once.
 
-## Tests (vitest) — test mode only
+## Tests (vitest) — test profile only
 
 ```bash
-pnpm devtooie --mode test infra up            # start the test database, migrate (and seed it if new)
-pnpm devtooie --mode test cmd -p web -c test
+pnpm stackctl --profile test infra up            # start the test database, migrate (and seed it if new)
+pnpm stackctl --profile test run web test
 ```
 
 The query tests (`src/server/queries/*.test.ts`) run real SQL, and some write. They run against the
 local test database and nothing else: `src/test/require-test-database.ts` (a vitest `setupFiles`
-entry) stops the whole suite unless the mode is `test` and `DATABASE_URL` is local, so a plain
-`pnpm test` or a development-mode run fails at once instead of touching the real database.
+entry) stops the whole suite unless the profile is `test` and `DATABASE_URL` is local, so a plain
+`pnpm test` or a development-profile run fails at once instead of touching the real database.
 
 The data is the seed in `projects/db/seed/test-data.ts`, written when the test database is created;
-`pnpm devtooie --mode test infra up --reset db` restores it if something changed it. Assertions
+`pnpm stackctl --profile test infra up --reset db` restores it if something changed it. Assertions
 are literal figures (January 2026's inflow, a group's net). The totals are the seed's `SEED_FACTS`,
 which it re-derives from its own rows on every run, so a new assertion about a total means a new
 row **and** a new fact there. A test that writes uses
@@ -184,8 +184,8 @@ artifact nobody would notice was broken.
 Run it locally:
 
 ```bash
-pnpm devtooie                       # whole workspace
-pnpm devtooie cmd -p web -c dev     # just this app
+pnpm stackctl                       # whole workspace
+pnpm stackctl run web dev           # just this app
 # `pnpm -C projects/web run dev` alone refuses to start: the dev server binds PORT and nothing else
-# (vite.config.ts), and devtooie is what injects it, with PUBLIC_ORIGIN and DATABASE_URL.
+# (vite.config.ts), and stackctl is what injects it, with PUBLIC_ORIGIN and DATABASE_URL.
 ```

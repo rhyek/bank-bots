@@ -14,6 +14,9 @@ import { monthSummaryQueryOptions } from '~/lib/queries';
 export const Route = createFileRoute('/_app/spending')({
   component: Spending,
   validateSearch: spendingSearchSchema,
+  loaderDeps: ({ search }) => ({ month: search.month }),
+  loader: ({ context: { queryClient }, deps }) =>
+    queryClient.ensureQueryData(monthSummaryQueryOptions(deps.month)),
 });
 
 function Spending() {

@@ -1,6 +1,5 @@
-import { Skeleton } from '~/components/ui/skeleton';
-import { formatCents } from '~/lib/format';
-import { cn } from '~/lib/utils';
+import { Money } from '~/components/ui-kit/money';
+import { StatCard } from '~/components/ui-kit/stat-card';
 import type { MonthSummary, SpendingBucket } from '~/server/queries/spending';
 
 /**
@@ -17,66 +16,35 @@ export function SummaryHeader({
   summary: MonthSummary | undefined;
   onDrill: (bucket: SpendingBucket, title: string) => void;
 }) {
-  if (!summary) {
-    return (
-      <div className="grid gap-3 sm:grid-cols-3">
-        {Array.from({ length: 3 }).map((_, index) => (
-          <div key={index} className="rounded-md border p-4">
-            <Skeleton className="mb-2 h-3 w-16" />
-            <Skeleton className="h-7 w-32" />
-          </div>
-        ))}
-      </div>
-    );
-  }
+  const figure = (
+    label: string,
+    cents: number | undefined,
+    bucket: SpendingBucket,
+    title: string,
+  ) => (
+    <StatCard
+      label={label}
+      valueClassName={label === 'Left over' ? 'font-semibold' : undefined}
+      render={(className, content) => (
+        <button type="button" className={className} onClick={() => onDrill(bucket, title)}>
+          {content}
+        </button>
+      )}
+    >
+      {cents === undefined ? undefined : (
+        <Money
+          cents={cents}
+          className={cents < 0 && label === 'Left over' ? 'text-destructive' : ''}
+        />
+      )}
+    </StatCard>
+  );
 
   return (
     <div className="grid gap-3 sm:grid-cols-3">
-      <Figure
-        label="Inflow"
-        cents={summary.inflowCents}
-        className="text-emerald-600 dark:text-emerald-400"
-        onClick={() => onDrill({ kind: 'inflow' }, 'Inflow')}
-      />
-      <Figure
-        label="Outflow"
-        cents={-summary.outflowCents}
-        onClick={() => onDrill({ kind: 'outflow' }, 'Outflow')}
-      />
-      <Figure
-        label="Left over"
-        cents={summary.netCents}
-        className={cn(
-          'font-semibold',
-          summary.netCents < 0 ? 'text-destructive' : 'text-emerald-600 dark:text-emerald-400',
-        )}
-        onClick={() => onDrill({ kind: 'all' }, 'All transactions')}
-      />
+      {figure('Inflow', summary?.inflowCents, { kind: 'inflow' }, 'Inflow')}
+      {figure('Outflow', summary && -summary.outflowCents, { kind: 'outflow' }, 'Outflow')}
+      {figure('Left over', summary?.netCents, { kind: 'all' }, 'All transactions')}
     </div>
-  );
-}
-
-function Figure({
-  label,
-  cents,
-  className,
-  onClick,
-}: {
-  label: string;
-  cents: number;
-  className?: string;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className="rounded-md border p-4 text-left transition-colors hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-    >
-      <div className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
-        {label}
-      </div>
-      <div className={cn('text-2xl tabular-nums', className)}>{formatCents(cents)}</div>
-    </button>
   );
 }

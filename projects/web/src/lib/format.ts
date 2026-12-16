@@ -16,3 +16,19 @@ export function formatDate(isoDate: string): string {
     day: 'numeric',
   });
 }
+
+/** How long ago an instant was: "just now", "5 minutes ago", "3 hours ago", "2 days ago". */
+export function formatAgo(isoInstant: string, now = new Date()): string {
+  const minutes = Math.max(0, Math.round((now.getTime() - new Date(isoInstant).getTime()) / 60000));
+  if (minutes < 2) {
+    return 'just now';
+  }
+  if (minutes < 60) {
+    return `${minutes} minutes ago`;
+  }
+  const hours = Math.round(minutes / 60);
+  if (hours < 48) {
+    return hours === 1 ? '1 hour ago' : `${hours} hours ago`;
+  }
+  return `${Math.round(hours / 24)} days ago`;
+}

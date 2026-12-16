@@ -1,11 +1,15 @@
 import { useInfiniteQuery } from '@tanstack/react-query';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useEffect, useRef, useState } from 'react';
+import {
+  DATA_TABLE_HEADER_HEIGHT,
+  DataTable,
+  DataTableHeader,
+} from '~/components/ui-kit/data-table';
 import { Skeleton } from '~/components/ui/skeleton';
 import type { TxFilters } from '~/lib/filters';
-import { cn } from '~/lib/utils';
 import { listTransactions } from '~/server/transactions';
-import { HEADER_HEIGHT, TRANSACTIONS_GRID, TRANSACTIONS_MIN_WIDTH, ROW_HEIGHT } from './columns';
+import { TRANSACTIONS_GRID, TRANSACTIONS_MIN_WIDTH, ROW_HEIGHT } from './columns';
 import { RowEditor } from './row-editor';
 import { TransactionRow } from './transaction-row';
 
@@ -63,7 +67,7 @@ export function Transactions({ filters, showAccountColumn = false, highlight }: 
     overscan: 12,
     // The sticky column header sits inside the scroll container and pushes the list down; without
     // this the virtualizer would place every row one header-height too high.
-    scrollMargin: HEADER_HEIGHT,
+    scrollMargin: DATA_TABLE_HEADER_HEIGHT,
   });
 
   const virtualItems = virtualizer.getVirtualItems();
@@ -118,72 +122,63 @@ export function Transactions({ filters, showAccountColumn = false, highlight }: 
   const gridClass = showAccountColumn
     ? TRANSACTIONS_GRID.withAccount
     : TRANSACTIONS_GRID.withoutAccount;
-  const minWidthClass = showAccountColumn
+  const minWidth = showAccountColumn
     ? TRANSACTIONS_MIN_WIDTH.withAccount
     : TRANSACTIONS_MIN_WIDTH.withoutAccount;
 
   return (
-    <div ref={scrollRef} className="min-h-0 flex-1 overflow-auto rounded-md border">
-      <div className={cn('relative', minWidthClass)}>
-        <div
-          style={{ height: `${HEADER_HEIGHT}px` }}
-          className={cn(
-            'sticky top-0 z-10 grid items-center gap-3 border-b bg-background px-3',
-            'text-xs font-medium tracking-wide text-muted-foreground uppercase',
-            gridClass,
-          )}
-        >
-          {showAccountColumn && <div>Account</div>}
-          <div>Date</div>
-          <div>Payee</div>
-          <div>Category</div>
-          <div>Description</div>
-          <div className="text-right">Outflow</div>
-          <div className="text-right">Inflow</div>
+    <DataTable ref={scrollRef} minWidth={minWidth} className="min-h-0 flex-1">
+      <DataTableHeader className={gridClass}>
+        {showAccountColumn && <div>Account</div>}
+        <div>Date</div>
+        <div>Payee</div>
+        <div>Category</div>
+        <div>Description</div>
+        <div className="text-right">Outflow</div>
+        <div className="text-right">Inflow</div>
+      </DataTableHeader>
+
+      {isPending ? (
+        <SkeletonRows count={Math.max(1, Math.ceil(viewportHeight / ROW_HEIGHT))} />
+      ) : rows.length === 0 ? (
+        <p className="p-8 text-center text-sm text-muted-foreground">
+          No transactions in this period
+        </p>
+      ) : (
+        <div style={{ height: `${virtualizer.getTotalSize()}px` }} className="relative">
+          {virtualItems.map((virtualRow) => {
+            const row = rows[virtualRow.index];
+            const style: React.CSSProperties = {
+              position: 'absolute',
+              top: 0,
+              left: 0,
+              width: '100%',
+              height: `${virtualRow.size}px`,
+              transform: `translateY(${virtualRow.start - virtualizer.options.scrollMargin}px)`,
+            };
+
+            return row.id === editingId ? (
+              <RowEditor
+                key={row.id}
+                row={row}
+                showAccountColumn={showAccountColumn}
+                style={style}
+                onClose={() => setEditingId(null)}
+              />
+            ) : (
+              <TransactionRow
+                key={row.id}
+                row={row}
+                showAccountColumn={showAccountColumn}
+                style={style}
+                highlighted={row.id === highlight}
+                onEdit={() => setEditingId(row.id)}
+              />
+            );
+          })}
         </div>
-
-        {isPending ? (
-          <SkeletonRows count={Math.max(1, Math.ceil(viewportHeight / ROW_HEIGHT))} />
-        ) : rows.length === 0 ? (
-          <p className="p-8 text-center text-sm text-muted-foreground">
-            No transactions in this period
-          </p>
-        ) : (
-          <div style={{ height: `${virtualizer.getTotalSize()}px` }} className="relative">
-            {virtualItems.map((virtualRow) => {
-              const row = rows[virtualRow.index];
-              const style: React.CSSProperties = {
-                position: 'absolute',
-                top: 0,
-                left: 0,
-                width: '100%',
-                height: `${virtualRow.size}px`,
-                transform: `translateY(${virtualRow.start - virtualizer.options.scrollMargin}px)`,
-              };
-
-              return row.id === editingId ? (
-                <RowEditor
-                  key={row.id}
-                  row={row}
-                  showAccountColumn={showAccountColumn}
-                  style={style}
-                  onClose={() => setEditingId(null)}
-                />
-              ) : (
-                <TransactionRow
-                  key={row.id}
-                  row={row}
-                  showAccountColumn={showAccountColumn}
-                  style={style}
-                  highlighted={row.id === highlight}
-                  onEdit={() => setEditingId(row.id)}
-                />
-              );
-            })}
-          </div>
-        )}
-      </div>
-    </div>
+      )}
+    </DataTable>
   );
 }
 

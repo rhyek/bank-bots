@@ -1,6 +1,8 @@
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import { useState } from 'react';
+import { DataTable, DataTableHeader } from '~/components/ui-kit/data-table';
+import { Money } from '~/components/ui-kit/money';
 import { Checkbox } from '~/components/ui/checkbox';
 import {
   Dialog,
@@ -11,7 +13,7 @@ import {
 } from '~/components/ui/dialog';
 import { Skeleton } from '~/components/ui/skeleton';
 import { monthRange } from '~/lib/filters';
-import { formatCents, formatDate } from '~/lib/format';
+import { formatDate } from '~/lib/format';
 import { bucketTransactionsQueryOptions } from '~/lib/queries';
 import { cn } from '~/lib/utils';
 import type { SpendingBucket } from '~/server/queries/spending';
@@ -24,6 +26,10 @@ export type Drilldown = { bucket: SpendingBucket; title: string };
 const FLAT_GRID =
   'grid-cols-[minmax(90px,120px)_100px_minmax(120px,1fr)_minmax(140px,1.5fr)_110px]';
 const CHILD_GRID = 'grid-cols-[minmax(90px,120px)_100px_minmax(140px,1fr)_110px]';
+
+/** Each template's column minimums, gaps and padding, in px: the table's `minWidth`. */
+const FLAT_MIN_WIDTH = 632;
+const CHILD_MIN_WIDTH = 500;
 
 const NONE_KEY = '__none__';
 
@@ -56,10 +62,6 @@ function groupByPayee(rows: TxRow[]): PayeeGroup[] {
     }
     return Math.abs(b.subtotalCents) - Math.abs(a.subtotalCents);
   });
-}
-
-function amountClass(cents: number) {
-  return cn('text-right tabular-nums', cents > 0 && 'text-emerald-600 dark:text-emerald-400');
 }
 
 /**
@@ -130,19 +132,17 @@ export function ActivityDialog({
           Group by payee
         </label>
 
-        <div className="max-h-[60vh] overflow-auto rounded-md border">
-          <div
-            className={cn(
-              'sticky top-0 z-10 grid items-center gap-3 border-b bg-background px-3 py-2 text-xs font-medium tracking-wide text-muted-foreground uppercase',
-              groupByPayeeOn ? CHILD_GRID : FLAT_GRID,
-            )}
-          >
+        <DataTable
+          minWidth={groupByPayeeOn ? CHILD_MIN_WIDTH : FLAT_MIN_WIDTH}
+          className="max-h-[60vh]"
+        >
+          <DataTableHeader className={groupByPayeeOn ? CHILD_GRID : FLAT_GRID}>
             <div>Account</div>
             <div>Date</div>
             {!groupByPayeeOn && <div>Payee</div>}
             <div>Description</div>
             <div className="text-right">Amount</div>
-          </div>
+          </DataTableHeader>
 
           {isPending ? (
             <SkeletonRows />
@@ -158,9 +158,7 @@ export function ActivityDialog({
                       ({group.rows.length})
                     </span>
                   </span>
-                  <span className={amountClass(group.subtotalCents)}>
-                    {formatCents(group.subtotalCents)}
-                  </span>
+                  <Money cents={group.subtotalCents} className="text-right" />
                 </div>
                 {group.rows.map((row) => (
                   <ChildRow key={row.id} row={row} onClick={() => openInTransactions(row.id)} />
@@ -188,11 +186,11 @@ export function ActivityDialog({
                 <span className="truncate text-muted-foreground" title={row.description}>
                   {row.description}
                 </span>
-                <span className={amountClass(row.amountCents)}>{formatCents(row.amountCents)}</span>
+                <Money cents={row.amountCents} className="text-right" />
               </button>
             ))
           )}
-        </div>
+        </DataTable>
       </DialogContent>
     </Dialog>
   );
@@ -216,7 +214,7 @@ function ChildRow({ row, onClick }: { row: TxRow; onClick: () => void }) {
       <span className="truncate text-muted-foreground" title={row.description}>
         {row.description}
       </span>
-      <span className={amountClass(row.amountCents)}>{formatCents(row.amountCents)}</span>
+      <Money cents={row.amountCents} className="text-right" />
     </button>
   );
 }

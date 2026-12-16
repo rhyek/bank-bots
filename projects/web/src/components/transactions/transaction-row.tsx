@@ -91,22 +91,26 @@ function CategoryCell({ row }: { row: TxRow }) {
     return <div />;
   }
   if (!row.categoryId) {
-    // YNAB's amber "needs a category" pill. Not `destructive` — an uncategorized transaction is a
-    // to-do, not an error.
+    // An uncategorized transaction is a to-do, not an error: a soft amber label, quiet enough to
+    // sit on every row of the Unmatched page without drowning the descriptions.
     return (
       <div className="min-w-0">
-        <Badge className="max-w-full truncate border-transparent bg-amber-400 text-amber-950 dark:bg-amber-500 dark:text-amber-950">
-          This needs a category
+        <Badge className="max-w-full truncate border-transparent bg-amber-500/15 font-normal text-amber-700 dark:text-amber-400">
+          Needs a category
         </Badge>
       </div>
     );
   }
-  const label = row.categoryGroupName
-    ? `${row.categoryGroupName}: ${row.categoryName}`
-    : (row.categoryName ?? '');
+  // The category first, its group after and muted: when the column is narrow the group is what
+  // gets cut. YNAB's bookkeeping group ("Internal Master Category") says nothing, so it is left out.
+  const group = row.categoryGroupName === 'Internal Master Category' ? null : row.categoryGroupName;
   return (
-    <div className="truncate" title={label}>
-      {label}
+    <div
+      className="truncate"
+      title={group ? `${group}: ${row.categoryName}` : (row.categoryName ?? '')}
+    >
+      {row.categoryName}
+      {group && <span className="text-muted-foreground"> · {group}</span>}
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import { queryOptions } from '@tanstack/react-query';
 import { listAccounts } from '~/server/accounts';
 import { listCategories, listPayees } from '~/server/lookups';
+import { bankFreshness, recentTransactions } from '~/server/overview';
 import { listPayeeSummaries, unmatchedCount } from '~/server/payees';
 import type { SpendingBucket } from '~/server/queries/spending';
 import { listBucketTransactions, monthSummary } from '~/server/spending';
@@ -65,5 +66,19 @@ export function bucketTransactionsQueryOptions(month: string, bucket: SpendingBu
     queryKey: ['bucket-transactions', month, bucket],
     queryFn: () => listBucketTransactions({ data: { month, bucket: bucket! } }),
     enabled: bucket !== null,
+  });
+}
+
+export function bankFreshnessQueryOptions() {
+  return queryOptions({
+    queryKey: ['bank-freshness'],
+    queryFn: () => bankFreshness(),
+  });
+}
+
+export function recentTransactionsQueryOptions() {
+  return queryOptions({
+    queryKey: ['recent-transactions'],
+    queryFn: () => recentTransactions(),
   });
 }

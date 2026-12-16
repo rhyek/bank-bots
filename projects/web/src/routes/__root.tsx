@@ -1,8 +1,7 @@
 import { TanStackDevtools } from '@tanstack/react-devtools';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { HeadContent, Scripts, createRootRoute } from '@tanstack/react-router';
+import type { QueryClient } from '@tanstack/react-query';
+import { HeadContent, Scripts, createRootRouteWithContext } from '@tanstack/react-router';
 import { TanStackRouterDevtoolsPanel } from '@tanstack/react-router-devtools';
-import { useState } from 'react';
 import { AppShell } from '~/components/layout/app-shell';
 import { NotFound } from '~/components/not-found';
 import { Toaster } from '~/components/ui/sonner';
@@ -10,8 +9,8 @@ import { ThemeProvider } from '~/context/theme-provider';
 import { getChromeCookies } from '~/server/chrome';
 import appCss from '~/styles.css?url';
 
-export const Route = createRootRoute({
-  // The one loader in the app that fetches — it's layout state (theme + sidebar width), read
+export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()({
+  // Layout state (theme + sidebar width), read
   // server-side so first paint already reflects it instead of flashing the default and correcting
   // itself after hydration.
   loader: () => getChromeCookies(),
@@ -64,21 +63,8 @@ function RootNotFound() {
 
 function RootDocument({ children }: { children: React.ReactNode }) {
   const { theme } = Route.useLoaderData();
-  // Creating the QueryClient in useState (not module scope) matters: a module-level client on the
-  // server would be shared across every request.
-  const [queryClient] = useState(
-    () =>
-      new QueryClient({
-        defaultOptions: {
-          queries: {
-            // Transaction history is immutable; refetching on every window focus is pure noise.
-            refetchOnWindowFocus: false,
-            staleTime: 30_000,
-          },
-        },
-      }),
-  );
-
+  // The QueryClient is created with the router (src/router.tsx) and provided by its SSR
+  // integration.
   return (
     // suppressHydrationWarning: the no-flash script below mutates this element's class list
     // directly (before hydration), which React would otherwise flag as a hydration mismatch since
@@ -99,9 +85,7 @@ function RootDocument({ children }: { children: React.ReactNode }) {
         />
       </head>
       <body>
-        <QueryClientProvider client={queryClient}>
-          <ThemeProvider defaultTheme={theme}>{children}</ThemeProvider>
-        </QueryClientProvider>
+        <ThemeProvider defaultTheme={theme}>{children}</ThemeProvider>
         <Toaster />
         <TanStackDevtools
           config={{

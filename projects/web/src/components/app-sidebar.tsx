@@ -26,6 +26,7 @@ import {
 } from '~/components/ui/sidebar';
 import { Skeleton } from '~/components/ui/skeleton';
 import { useLayout } from '~/context/layout-provider';
+import { bankName } from '~/lib/banks';
 import { formatCents } from '~/lib/format';
 import { accountsQueryOptions, unmatchedCountQueryOptions } from '~/lib/queries';
 import type { AccountSummary } from '~/server/queries/accounts';
@@ -52,14 +53,6 @@ function buildGeneralNavGroup(unmatched: number | undefined): NavGroupData {
     ],
   };
 }
-
-// Display names for each `bankKey` — only these three exist. Put here (not derived) since the
-// mapping is a presentation choice, not data.
-const BANK_LABELS: Record<string, string> = {
-  bacGt: 'BAC GT',
-  bacCr: 'BAC CR',
-  bancoIndustrialGt: 'BANCO INDUSTRIAL',
-};
 
 function groupByBank(accounts: AccountSummary[]): [string, AccountSummary[]][] {
   const groups = new Map<string, AccountSummary[]>();
@@ -124,9 +117,7 @@ export function AppSidebar() {
               </SidebarMenu>
               {bankGroups.map(([bankKey, bankAccounts]) => (
                 <div key={bankKey}>
-                  <SidebarGroupLabel className="mt-1">
-                    {BANK_LABELS[bankKey] ?? bankKey}
-                  </SidebarGroupLabel>
+                  <SidebarGroupLabel className="mt-1">{bankName(bankKey)}</SidebarGroupLabel>
                   <SidebarMenu>
                     {bankAccounts.map((account) => (
                       <AccountMenuItem

@@ -5,12 +5,18 @@ import { useMemo, useState } from 'react';
 import { Header } from '~/components/layout/header';
 import { Main } from '~/components/layout/main';
 import { ThemeSwitch } from '~/components/theme-switch';
+import { DataTable, DataTableHeader } from '~/components/ui-kit/data-table';
+import { Money } from '~/components/ui-kit/money';
 import { Input } from '~/components/ui/input';
 import { Skeleton } from '~/components/ui/skeleton';
-import { formatCents, formatDate } from '~/lib/format';
+import { formatDate } from '~/lib/format';
 import { payeeSummariesQueryOptions } from '~/lib/queries';
 
-export const Route = createFileRoute('/_app/payees')({ component: Payees });
+export const Route = createFileRoute('/_app/payees')({
+  component: Payees,
+  loader: ({ context: { queryClient } }) =>
+    queryClient.ensureQueryData(payeeSummariesQueryOptions()),
+});
 
 const GRID = 'grid-cols-[minmax(180px,1fr)_100px_140px_120px]';
 
@@ -54,15 +60,13 @@ function Payees() {
           )}
         </div>
 
-        <div className="min-h-0 flex-1 overflow-auto rounded-md border">
-          <div
-            className={`bg-background text-muted-foreground sticky top-0 z-10 grid ${GRID} items-center gap-3 border-b px-3 py-2 text-xs font-medium tracking-wide uppercase`}
-          >
+        <DataTable minWidth={600} className="min-h-0 flex-1">
+          <DataTableHeader className={GRID}>
             <div>Payee</div>
             <div className="text-right">Transactions</div>
             <div className="text-right">Total</div>
             <div className="text-right">Last seen</div>
-          </div>
+          </DataTableHeader>
 
           {isPending ? (
             Array.from({ length: 12 }).map((_, index) => (
@@ -91,14 +95,14 @@ function Payees() {
                   {payee.name}
                 </span>
                 <span className="text-right tabular-nums">{payee.txCount}</span>
-                <span className="text-right tabular-nums">{formatCents(payee.totalCents)}</span>
+                <Money cents={payee.totalCents} className="text-right" />
                 <span className="text-muted-foreground text-right tabular-nums">
                   {payee.lastDate ? formatDate(payee.lastDate) : '—'}
                 </span>
               </button>
             ))
           )}
-        </div>
+        </DataTable>
       </Main>
     </>
   );
