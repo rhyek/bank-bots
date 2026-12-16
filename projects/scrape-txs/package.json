@@ -3,24 +3,22 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "start": "node --import @swc-node/register/esm-register src/main.ts",
-    "test": "node --import @swc-node/register/esm-register --test --test-isolation=none 'src/**/*.spec.ts'",
+    "start": "node --import @oxc-node/core/register src/main.ts",
+    "test": "node --import @oxc-node/core/register --test --test-isolation=none 'src/**/*.spec.ts'",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
-    "@swc-node/register": "^1.11.1",
-    "@swc/core": "^1.15.43",
+    "@oxc-node/core": "^1.0.1",
     "@types/express": "^5.0.6",
     "@types/node": "^26.1.1",
     "@types/nodemailer": "^8.0.1",
-    "typescript": "~6.0.3"
+    "typescript": "~7.0.2"
   },
   "dependencies": {
     "@bank-bots/db": "workspace:*",
-    "@nestjs/common": "^12.1.2",
-    "@nestjs/core": "^12.1.2",
-    "@nestjs/platform-express": "^12.1.2",
-    "@nestjs/schedule": "^12.0.2",
+    "@nestjs/common": "^12.4.0",
+    "@nestjs/core": "^12.4.0",
+    "@nestjs/platform-express": "^12.4.0",
     "@rhyek/nestjs-utils": "workspace:*",
     "dayjs": "~1.11.21",
     "nestjs-zod": "^5.5.0",

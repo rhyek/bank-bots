@@ -17,6 +17,17 @@ export const scrapeBodySchema = z.preprocess(
     months: z.array(monthSchema).min(1).optional(),
     account: z.string().min(1).optional(),
     dryRun: z.boolean().default(false),
+    // Detail pages the batch may open on the bank's history pages (default 10), e.g. for a backfill.
+    historyDetailPages: z.number().int().min(0).max(60).optional(),
+  }),
+);
+
+// `POST /scrape`: every bank at once, as one batch (what the daily scheduled run calls).
+export const scrapeAllBodySchema = z.preprocess(
+  (body) => body ?? {},
+  z.strictObject({
+    dryRun: z.boolean().default(false),
+    historyDetailPages: z.number().int().min(0).max(60).optional(),
   }),
 );
 
@@ -33,6 +44,17 @@ export const runResultSchema = z.object({
   deleted: z.number().int(),
   balancesUpdated: z.number().int(),
   dryRunPath: z.string().optional(),
+  // The transfer-history step (BAC): entries written, detail pages opened, entries still waiting
+  // for a detail page, re-reads that contradicted a stored entry, and what went wrong, if anything.
+  // A history problem never fails the run; it is reported here and by email.
+  details: z.number().int().optional(),
+  detailPagesRead: z.number().int().optional(),
+  detailsPending: z.number().int().optional(),
+  detailConflicts: z.number().int().optional(),
+  detailsError: z.object({ message: z.string(), tracePath: z.string().optional() }).optional(),
+  detailsGap: z
+    .array(z.object({ account: z.string(), source: z.string(), from: z.string(), to: z.string() }))
+    .optional(),
 });
 
 export const runErrorSchema = z.object({
@@ -63,5 +85,13 @@ export type Run = z.infer<typeof runSchema>;
 
 export class BankKeyParamsDto extends createZodDto(bankKeyParamsSchema) {}
 export class ScrapeBodyDto extends createZodDto(scrapeBodySchema) {}
+export class ScrapeAllBodyDto extends createZodDto(scrapeAllBodySchema) {}
+export const batchSchema = z.object({
+  /** The runs this request started. */
+  started: z.array(runSchema),
+  /** Banks that already had a run in progress: those runs, left to finish. */
+  alreadyRunning: z.array(runSchema),
+});
+export class BatchDto extends createZodDto(batchSchema) {}
 export class RunIdParamsDto extends createZodDto(runIdParamsSchema) {}
 export class RunDto extends createZodDto(runSchema) {}

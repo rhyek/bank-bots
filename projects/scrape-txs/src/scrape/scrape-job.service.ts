@@ -11,6 +11,9 @@ import type { Config } from '~/bank-config/config-schema';
 import type { BankCredentials } from '~/credentials/bitwarden';
 import { bacScrape } from './banks/bac/scrape';
 import { bancoIndustrialScrape } from './banks/banco-industrial/scrape';
+import { persistHistory } from './detail/detail-store';
+import type { HistoryBudget } from './detail/history-budget';
+import type { HistoryOutcome } from './detail/history-types';
 import { withRetries } from './retry';
 import type { RunParams, RunResult, RunStage } from './scrape.dto';
 import { chromeUserAgent } from './user-agent';
@@ -22,6 +25,8 @@ export type ScrapeJobInput = {
   /** Already fetched by the batch: the job never talks to Bitwarden. */
   credentials: BankCredentials;
   config: Config;
+  /** The bank site's history allowance for the batch (BAC); none means no history step. */
+  historyBudget?: HistoryBudget;
 };
 
 /** A run's failure, carrying where it stopped and, for a scrape, the trace that shows why. */
@@ -43,6 +48,10 @@ type Scraped = {
   createTxs: (typeof bankTx.$inferInsert)[];
   deleteTxIds: string[];
   runningBalances: Record<string, number>;
+  /** The transfer-history step's output (BAC only). */
+  history?: HistoryOutcome | null;
+  /** A dry run keeps the trace of its successful attempt, to read pages never seen before. */
+  tracePath?: string;
 };
 
 const MAX_ATTEMPTS = 2;
@@ -69,12 +78,57 @@ export class ScrapeJobService {
 
   async run(input: ScrapeJobInput): Promise<RunResult> {
     const scraped = await this.scrape(input);
+    if (input.params.dryRun) {
+      try {
+        return { ...(await this.writeDryRun(input, scraped)), ...historyCounts(scraped.history) };
+      } catch (error) {
+        throw new ScrapeFailure('persist', (error as Error).message, { cause: error });
+      }
+    }
+    // The history goes first, in a transaction of its own: whatever happens there is reported, and
+    // cannot fail, roll back or retry the statements. (Writing it first also lets tx-payees usually
+    // see a transfer's detail before its statement row, though it does not rely on that.)
+    const historyResult = await this.persistHistorySafely(scraped);
     try {
-      return input.params.dryRun
-        ? await this.writeDryRun(input, scraped)
-        : await this.persist(input, scraped);
+      return { ...(await this.persist(input, scraped)), ...historyResult };
     } catch (error) {
       throw new ScrapeFailure('persist', (error as Error).message, { cause: error });
+    }
+  }
+
+  private async persistHistorySafely(scraped: Scraped): Promise<Partial<RunResult>> {
+    const history = scraped.history;
+    if (!history) {
+      return {};
+    }
+    const counts = historyCounts(history);
+    try {
+      const persisted = await persistHistory(history);
+      return {
+        ...counts,
+        details: persisted.upserted,
+        detailConflicts: persisted.conflicts.length,
+        ...(persisted.conflicts.length > 0 || counts.detailsError
+          ? {
+              detailsError: {
+                message: [counts.detailsError?.message, ...persisted.conflicts]
+                  .filter(Boolean)
+                  .join('\n'),
+              },
+            }
+          : {}),
+      };
+    } catch (error) {
+      this.logger.warn({ reason: String(error) }, 'could not store the transfer history');
+      return {
+        ...counts,
+        details: 0,
+        detailsError: {
+          message: [counts.detailsError?.message, `storing failed: ${(error as Error).message}`]
+            .filter(Boolean)
+            .join('\n'),
+        },
+      };
     }
   }
 
@@ -109,7 +163,11 @@ export class ScrapeJobService {
           });
           try {
             await context.tracing.start({ screenshots: true, snapshots: true, sources: true });
-            return await this.scrapeBank(input, context);
+            const scraped = await this.scrapeBank(input, context);
+            if (input.params.dryRun) {
+              scraped.tracePath = await this.saveTrace(context, input.runId, 'trace.zip');
+            }
+            return scraped;
           } catch (error) {
             // Every failed attempt keeps its trace: the first failure is often the telling one, and
             // the retry can fail earlier and differently. The run reports the last attempt's.
@@ -139,10 +197,8 @@ export class ScrapeJobService {
     }
   }
 
-  private async scrapeBank(
-    { bankKey, params, credentials, config }: ScrapeJobInput,
-    context: BrowserContext,
-  ): Promise<Scraped> {
+  private async scrapeBank(input: ScrapeJobInput, context: BrowserContext): Promise<Scraped> {
+    const { bankKey, params, credentials, config } = input;
     const page = await context.newPage();
     const months = params.months.map((month) => dayjs(month));
     const only = <A extends { number: string }>(accounts: A[]) =>
@@ -167,6 +223,7 @@ export class ScrapeJobService {
       months,
       page,
       log: this.logger,
+      historyBudget: input.historyBudget,
     });
   }
 
@@ -200,7 +257,11 @@ export class ScrapeJobService {
       });
       byAccount.set(tx.bankAccountId, months);
     }
-    const out = [...byAccount.entries()].map(([account_id, months]) => ({ account_id, months }));
+    const out = {
+      statements: [...byAccount.entries()].map(([account_id, months]) => ({ account_id, months })),
+      history: scraped.history ?? null,
+      tracePath: scraped.tracePath ?? null,
+    };
     const dryRunPath = path.join(runDir(runId), 'scraped.json');
     await fs.mkdir(path.dirname(dryRunPath), { recursive: true });
     await fs.writeFile(dryRunPath, JSON.stringify(out, null, 2));
@@ -256,4 +317,27 @@ export class ScrapeJobService {
       balancesUpdated: balances.length,
     };
   }
+}
+
+/** The run-result fields that come from the history step itself (not its storage). */
+function historyCounts(history: HistoryOutcome | null | undefined): Partial<RunResult> {
+  if (!history) {
+    return {};
+  }
+  return {
+    details: history.entries.length,
+    detailPagesRead: history.detailPagesRead,
+    detailsPending: history.pending,
+    ...(history.errors.length > 0 ? { detailsError: { message: history.errors.join('\n') } } : {}),
+    ...(history.gaps.length > 0
+      ? {
+          detailsGap: history.gaps.map((g) => ({
+            account: g.bankAccountId,
+            source: g.source,
+            from: g.from,
+            to: g.to,
+          })),
+        }
+      : {}),
+  };
 }

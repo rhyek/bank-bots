@@ -1,8 +1,8 @@
 # scrape-txs — app conventions
 
 A **NestJS** service (shaped by the `prepare-nestjs-app` skill, like `tx-payees`). It scrapes the
-owner's bank transactions into Postgres: once a day from one cron schedule, and on demand over a
-REST endpoint. The first half of this file is the stack + structure conventions shared with
+owner's bank transactions into Postgres when asked over REST: every bank at once (`POST /scrape`,
+what the daily Claude scheduled task calls; there is no in-app schedule) or one bank. The first half of this file is the stack + structure conventions shared with
 `tx-payees`; "This service" below is what is specific to the scraper. Design:
 `docs/superpowers/specs/2026-10-04-scrape-txs-nestjs-service-design.md`.
 
@@ -12,20 +12,23 @@ REST endpoint. The first half of this file is the stack + structure conventions 
 (`@nestjs/platform-express`). There is **no build step and no `dist`** — the app runs its
 TypeScript **directly**:
 
-- `pnpm start` → `node --import @swc-node/register/esm-register src/main.ts`
+- `pnpm start` → `node --import @oxc-node/core/register src/main.ts`
 - `pnpm typecheck` → `tsc --noEmit` (types only; it never emits)
 - `pnpm test` → `node --test` over `src/**/*.spec.ts`
 
 There is **no `dev` (watch) script, on purpose**: a reload in the middle of a scrape kills it. After
 a code change, restart the service.
 
-**Why `@swc-node/register`, not Node's native type stripping.** Node can strip types from `.ts`
+**Why `@oxc-node/core`, not Node's native type stripping.** Node can strip types from `.ts`
 directly now, but stripping only _deletes_ type syntax — it does **not** emit the
 `emitDecoratorMetadata` that Nest's dependency injection reads to know what to inject into a
-constructor. `@swc-node/register` transpiles with SWC instead, honoring the two decorator flags in
-`tsconfig.json` (`emitDecoratorMetadata` + `experimentalDecorators`), so DI works with no `.swcrc`
-and no Nest CLI / `tsc` build. `main.ts` imports `reflect-metadata` once, first, so that metadata
-has somewhere to live.
+constructor. `@oxc-node/core` (the Oxc project's loader) transpiles with Oxc instead, honoring the two decorator
+flags in `tsconfig.json` (`emitDecoratorMetadata` + `experimentalDecorators`), so DI works with no
+extra config and no Nest CLI / `tsc` build. It registers its hooks with `module.registerHooks()` on
+Node ≥ 26.2, so it prints no DEP0205, and it has no dependency on `typescript`. `main.ts` imports
+`reflect-metadata` once, first, so that metadata has somewhere to live.
+
+**TypeScript 7** (`~7.0.2`) type-checks; it emits nothing here, and nothing at runtime loads it.
 
 **NestJS version policy.** Track **v12**, stable — a plain `^12` range — and **never** a
 prerelease, of 12 or of 13. (A prerelease also breaks logging: it doesn't satisfy the peer range of
@@ -44,31 +47,33 @@ services) — organized into **feature folders**. `src/main.ts` is the bootstrap
   into `AppModule` (or a parent feature module).
 - Keep `main.ts` thin: create the app, wire global concerns (pipes, filters, CORS), `listen`.
 - Providers are classes with `@Injectable()`, injected by **constructor** — the metadata that makes
-  this work is exactly what `@swc-node/register` emits (see above).
+  this work is exactly what `@oxc-node/core` emits (see above).
 
 ## Imports — the `~/` alias
 
-`~/*` → `src/*` (tsconfig `paths`; swc-node honors it at runtime and `tsc` for the typecheck). Use
+`~/*` → `src/*` (tsconfig `paths`; oxc-node honors it at runtime and `tsc` for the typecheck). Use
 `~/` for anything **cross-tree**; relative `./` only for **siblings**. No `@/`, no `#/`. Imports are
 **extensionless** — never `.ts`/`.js` — which is what `moduleResolution: "bundler"` buys.
 
-**`~/` is app-only.** swc-node resolves `paths` from the _running process's_ tsconfig, so a `~/foo`
-written inside a source-only workspace library would resolve against THIS app's `src`, not the
-library's. Inside a library use relative imports or its own package name.
+**`~/` is app-only.** `tsc` resolves `paths` from THIS app's tsconfig for every file it checks,
+library source included, while oxc-node resolves them from the nearest tsconfig of the file being
+imported. So a `~/foo` written inside a source-only workspace library would type-check against this
+app's `src` and run against the library's own (or fail, if the library has no `paths`). Inside a
+library use relative imports or its own package name.
 
 ## Port & config
 
 `main.ts` listens on `process.env.PORT` with **no literal fallback** — a hardcoded default lets the
 app quietly bind an unallocated port when the env fails to load, which is the exact collision the
-port registry prevents. Fail loudly instead. In this monorepo **devtooie injects `PORT`** for the
+port registry prevents. Fail loudly instead. In this monorepo **stackctl injects `PORT`** for the
 app's process: `SCRAPE_TXS_PORT` in the repo's committed `.env.development` (bank-bots' block of
-`~/Dev/reserved_port_ranges.txt`), read by this package's `port` in `devtooie.config.ts`. The app
+`~/Dev/reserved_port_ranges.txt`), read by this service's `port` in `stackctl.config.ts`. The app
 never reads `SCRAPE_TXS_PORT` itself. Under a session it is served at
-`https://scrape-txs.bank-bots-dev.workstation.rhyek.com` by devtooie's dev reverse proxy. Running the
-app outside a devtooie session means `pnpm devtooie cmd -p scrape-txs -c start`, which injects the
+`https://scrape-txs.bank-bots-dev.workstation.rhyek.com` by stackctl's dev reverse proxy. Running the
+app outside a stackctl session means `pnpm stackctl run scrape-txs start`, which injects the
 same `PORT` and `.env` files; the hostname does not route to it then, so use
-`localhost:<port>` (`pnpm devtooie show-config` prints the port). The `/status/health` endpoint is
-what devtooie's `healthcheck` hits.
+`localhost:<port>` (`pnpm stackctl show-config` prints the port). The `/status/health` endpoint is
+what stackctl's `healthcheck` hits.
 
 ## Logging (`@rhyek/nestjs-utils`)
 
@@ -152,7 +157,7 @@ To keep a field out, add its path to `strip.json`.
 Shared libraries in this monorepo are **source-only**: their `package.json` `exports` point straight
 at `src` (no build, no `dist`, no TypeScript project references). Depend on one with a plain
 `workspace:*` entry — pnpm links it, `tsc --noEmit` type-checks against its source through its
-`exports`/`types`, and `@swc-node/register` transpiles that source on the fly when the app runs.
+`exports`/`types`, and `@oxc-node/core` transpiles that source on the fly when the app runs.
 That's why this app's `tsconfig.json` has **no `references`** array. Its compiler options match
 `tsconfig.json` in `tx-payees` (this repo has no shared base config), plus the `DOM` lib: the bank
 flows pass functions to Playwright that run inside the page.
@@ -172,7 +177,7 @@ turns that rule on only for `projects/db/**` and `projects/web/**`. Never write
 ## Build / deploy
 
 There's no compile artifact and nothing is deployed: the service runs on the owner's machine under
-devtooie (`node --import @swc-node/register/esm-register src/main.ts`).
+stackctl (`node --import @oxc-node/core/register src/main.ts`).
 
 ## This service
 
@@ -186,23 +191,24 @@ src/
   scrape/
     scrape.controller.ts   the REST routes
     scrape.dto.ts          every Zod schema and DTO of the service
-    scrape-schedule.service.ts   the one cron
     scrape-runs.service.ts batches, the per-bank lock, alerts on failure
     scrape-run.store.ts    the `scrape_run` table
     scrape-job.service.ts  one bank: browser, attempts, trace, persistence
     scrape-alert.service.ts, mail.ts   failure emails
     months.ts              which months a run covers
     banks/                 the Playwright flows (bac/, banco-industrial/) and their helpers
+                           (bac/history*.ts: the transfer-history step)
+    detail/                the history step's budget, types and storage (bank_tx_detail)
 ```
 
 ### Batches: how a scrape starts
 
 Every scrape is a **run**, and runs start in **batches** (`ScrapeRunsService.startBatch`). The
-scheduled tick is a batch of the three bank keys; a `POST` is a batch of one. There is no second
+`POST /scrape` is a batch of the three bank keys; `POST /scrape/:bankKey` is a batch of one. There is no second
 code path.
 
 1. Banks that already have a run in progress are left out (the **per-bank lock**, in memory, taken
-   before the first `await`). The endpoint answers `409` for them; the schedule logs and skips.
+   before the first `await`). `POST /scrape/:bankKey` answers `409`; `POST /scrape` lists them in `alreadyRunning`.
 2. Each started run gets its months (below) and is stored in `scrape_run` as `running`. The caller
    gets the runs back at once; everything after this happens in the background.
 3. The `config` row is read and **credentials are fetched once, for all the batch's banks**
@@ -243,8 +249,7 @@ old rule (the current month, plus the previous one through the 10th).
 - The 10 days are for transactions that post late; they are also what the "through the 10th" rule
   was for.
 - So a scrape every day behaves like the old rule, and after a gap (the Mac was asleep at 07:00 for
-  a week across a month end) the next run reaches back to where the gap began. There is **no
-  catch-up of a missed tick**; the next run that does happen covers it.
+  a week across a month end) the next run reaches back to where the gap began. A missed day is not re-run; the next run that does happen covers it.
 - **The reach is capped at 4 months** (the current one and the three before it,
   `MAX_AUTOMATIC_MONTHS`). BAC's statement picker only offers recent months, and a run that asks for
   one it no longer offers fails — which would leave the last success where it was and make every
@@ -269,11 +274,12 @@ No authentication: a local service. Bodies and params are validated by **`nestjs
 `createZodDto`, `ZodValidationPipe` as the global pipe), and what a route returns is checked against
 the DTO it declares with `@ZodSerializerDto` (`ZodSerializerInterceptor`, global).
 
-| Route                     |                                                                                                                                                                                                                                                   |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /scrape/:bankKey`   | Body, all optional: `months` (`["2026-09"]`), `account`, `dryRun`. `202` with the run. `400` for an unknown bank key, a month that is not `YYYY-MM`, or an unknown field. `409` (with the `runId` in progress) when that bank is already running. |
-| `GET /scrape/runs/:runId` | The run: `status` (`running`/`succeeded`/`failed`), times, `params`, and `result` (`upserted`, `deleted`, `balancesUpdated`, `dryRunPath`) or `error` (`message`, `stage`, `tracePath`).                                                          |
-| `GET /scrape/runs`        | The 50 most recent runs, newest first.                                                                                                                                                                                                            |
+| Route                     |                                                                                                                                                                                                                                                                                           |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /scrape`            | Every bank as one batch (the daily scheduled task calls it). Body, optional: `dryRun`, `historyDetailPages`. `202` with `{ started: [run], alreadyRunning: [run] }`.                                                                                                                      |
+| `POST /scrape/:bankKey`   | Body, all optional: `months` (`["2026-09"]`), `account`, `dryRun`, `historyDetailPages` (BAC; default 10). `202` with the run. `400` for an unknown bank key, a month that is not `YYYY-MM`, or an unknown field. `409` (with the `runId` in progress) when that bank is already running. |
+| `GET /scrape/runs/:runId` | The run: `status` (`running`/`succeeded`/`failed`), times, `params`, and `result` (`upserted`, `deleted`, `balancesUpdated`, `dryRunPath`) or `error` (`message`, `stage`, `tracePath`).                                                                                                  |
+| `GET /scrape/runs`        | The 50 most recent runs, newest first.                                                                                                                                                                                                                                                    |
 
 - `error.stage` says where a run stopped: `config` (the `config` row, or an `account` that is not
   the bank's), `credentials` (Bitwarden), `scrape` (the bank's site), `persist` (the database).
@@ -298,7 +304,7 @@ is a `500`), and the mismatch is allowed for that one package in `pnpm-workspace
 
 One email per failed run, subject `Scrape bank txs failed for <bankKey>`, to `MAILER_ME`. A batch
 that fails as a whole (the `config` row cannot be read, Bitwarden cannot be opened) sends one email
-naming all its banks. A scheduled tick that could not even store its runs sends one too, and so does
+naming all its banks, and so does
 a run whose gap is longer than the automatic reach (see the months rule). A failure to send is
 logged and changes nothing about the run.
 
@@ -310,6 +316,44 @@ flows are plain functions, so they are handed the job's logger (`log`) — the o
 passed as an argument. A manual run's lines also carry the request that started it (`req`), because
 the request context is ambient too. Credentials are passed as arguments and never put in log
 attributes.
+
+### Transfer history (BAC)
+
+BAC's statement names a transfer only by a reference. After every account's statements, the BAC
+flow reads **Consultar → Histórico transaccional** (`banks/bac/history.ts`), which names who each
+transfer went to or came from, and stores one `bank_tx_detail` row per entry (see the root
+CLAUDE.md). Design: `docs/superpowers/specs/2026-12-15-bank-tx-detail-design.md`.
+
+- **It never costs statement data.** It runs after the statements were collected; logging out is
+  best-effort; it catches its own errors; and it persists in its **own** transaction, before the
+  statements' (`ScrapeJobService.persistHistorySafely`). A history problem leaves the run
+  `succeeded`, is reported in its `result` (`detailsError`, `detailsGap`, `detailConflicts`) and
+  emails `Scrape bank txs: transfer history needs attention for <bankKey>`.
+- **Reaching the page:** only through the sidebar — requesting its URL makes BAC redirect to
+  `showError.go`. The menu entries are `<a>` without `href` inside `<div>`s with click handlers; the
+  "Consultar" section (`#divStepQuerySectionGuideTour`) starts collapsed; the label arrives
+  mis-encoded (`HistÃ³rico`). Pick the **account first** (`select[name=productId]` reloads the page;
+  the types offered depend on it), then the type (`select[name=transactionSelect]` only changes the
+  form's action), set `startDate`/`endDate`, click **Aceptar**. A read counts as complete only when
+  the page shows that account and those dates.
+- **Detail pages:** the rows still missing their detail are checked and opened together through the
+  "Consultar" image at the foot of the list (one page, at most 10 rows — BAC refuses more); one-by-one (click the row's amount)
+  is the fallback. A detail page is a POST: never browser-back; run the query again.
+- **Budget:** one `HistoryBudget` per bank site per batch, shared by both BAC logins: 10 detail page
+  loads (a combined page counts once; `historyDetailPages` in the POST body raises it, max 60, for a
+  backfill), and 8 minutes for each login's history step. Any error page, lost session or Access
+  Denied stops history work for the rest of the batch.
+- **Coverage:** `bank_tx_detail_read` per account and type. A read starts 15 days before the last
+  complete one, or at the oldest entry still waiting for its detail page, never earlier than the
+  bank's ~6-month window; a range that may have aged out unseen is reported as `detailsGap`.
+- **Only "Transferir" is read.** It lists transfers the owner sent and BAC-to-BAC transfers received
+  — not incoming ACH from other banks, incoming international wires or cash deposits.
+  "Transferencias Internacionales" (offered only for some accounts) is not read yet: it says it
+  covers outgoing and incoming, but returned nothing for an account with inbound wires.
+- **The owner's own untracked accounts** (other accounts of the login, from the account selector) are
+  stored as stub rows with no counterparty detail at all (`status = 'own-untracked-account'`).
+- **Dry runs** keep the trace of their successful attempt (`storage/runs/<runId>/trace.zip`) and put
+  the history in `scraped.json`, so unfamiliar pages can be read from it.
 
 ### Testing
 

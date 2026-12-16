@@ -8,6 +8,7 @@ import {
   BankCredentialsService,
   type CredentialsResult,
 } from '~/credentials/bank-credentials.service';
+import { DEFAULT_DETAIL_PAGES, HistoryBudget } from './detail/history-budget';
 import { lastFullSuccessAt, monthsSince } from './months';
 import { runContext } from './run-context';
 import { ScrapeAlertService } from './scrape-alert.service';
@@ -17,7 +18,7 @@ import type { Run, RunError, RunResult, RunStage, RunTrigger } from './scrape.dt
 
 export type BatchRequest = {
   bankKey: BankKey;
-  params: { months?: string[]; account?: string; dryRun?: boolean };
+  params: { months?: string[]; account?: string; dryRun?: boolean; historyDetailPages?: number };
 };
 
 export type Batch = {
@@ -31,7 +32,7 @@ export type Batch = {
 const LIST_LIMIT = 50;
 
 /**
- * Starts scrapes, in batches: the scheduled tick is a batch of three, a manual call a batch of one.
+ * Starts scrapes, in batches: `POST /scrape` is a batch of every bank, `POST /scrape/:bankKey` one.
  * A batch stores its runs, fetches the credentials of all its banks in one Bitwarden session, then
  * forks into one job per bank: banks of different sites at once, banks of the same site in turn.
  * Runs end independently — a failure never leaves its own run.
@@ -167,13 +168,19 @@ export class ScrapeRunsService implements OnApplicationBootstrap {
     }
     // The terminal catch matters: this promise is not awaited by the caller, and an unhandled
     // rejection would take the process — and every other run — down.
-    const done = this.runBatch(started).catch((error: unknown) => {
+    // One history allowance per bank site for the whole batch (see HistoryBudget). A request may
+    // raise its detail-page count for a backfill; the largest asked for wins.
+    const asked = requests
+      .map((r) => r.params.historyDetailPages)
+      .filter((n): n is number => typeof n === 'number');
+    const detailPages = asked.length > 0 ? Math.max(...asked) : DEFAULT_DETAIL_PAGES;
+    const done = this.runBatch(started, detailPages).catch((error: unknown) => {
       this.logger.error({ error: toError(error) }, 'scrape batch crashed');
     });
     return { started, alreadyRunning, done };
   }
 
-  private async runBatch(runs: Run[]): Promise<void> {
+  private async runBatch(runs: Run[], detailPages = DEFAULT_DETAIL_PAGES): Promise<void> {
     if (runs.length === 0) {
       return;
     }
@@ -226,8 +233,9 @@ export class ScrapeRunsService implements OnApplicationBootstrap {
     }
     await Promise.allSettled(
       [...bySite.values()].map(async (siteRuns) => {
+        const historyBudget = new HistoryBudget(detailPages);
         for (const run of siteRuns) {
-          await this.runOne(run, credentials.get(run.bankKey), config);
+          await this.runOne(run, credentials.get(run.bankKey), config, historyBudget);
         }
       }),
     );
@@ -237,6 +245,7 @@ export class ScrapeRunsService implements OnApplicationBootstrap {
     run: Run,
     credentials: CredentialsResult | undefined,
     config: Config,
+    historyBudget: HistoryBudget,
   ): Promise<void> {
     try {
       if (!credentials?.ok) {
@@ -252,9 +261,15 @@ export class ScrapeRunsService implements OnApplicationBootstrap {
           params: run.params,
           credentials: credentials.credentials,
           config,
+          historyBudget,
         }),
       );
       await this.finish(run, { status: 'succeeded', result, error: null });
+      if (result.detailsError || result.detailsGap || (result.detailConflicts ?? 0) > 0) {
+        void this.alerts.historyNeedsAttention(run, result).catch((alertError: unknown) => {
+          this.logger.error({ error: toError(alertError) }, 'could not send the history alert');
+        });
+      }
     } catch (error) {
       await this.fail(run, error);
     }

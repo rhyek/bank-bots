@@ -6,7 +6,6 @@ import { ScrapeAlertService } from './scrape-alert.service';
 import { ScrapeJobService } from './scrape-job.service';
 import { DrizzleScrapeRunStore, ScrapeRunStore } from './scrape-run.store';
 import { ScrapeRunsService } from './scrape-runs.service';
-import { ScrapeScheduleService } from './scrape-schedule.service';
 import { ScrapeController } from './scrape.controller';
 
 // `BwCli` and `ScrapeRunStore` are abstract classes used as injection tokens: the two seams to the
@@ -21,7 +20,6 @@ import { ScrapeController } from './scrape.controller';
     ScrapeAlertService,
     ScrapeJobService,
     ScrapeRunsService,
-    ScrapeScheduleService,
   ],
 })
 export class ScrapeModule {}

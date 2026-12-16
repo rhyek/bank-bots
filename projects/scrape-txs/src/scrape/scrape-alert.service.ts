@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { mailer } from './mail';
-import type { Run } from './scrape.dto';
+import type { Run, RunResult } from './scrape.dto';
 
 /** Failure emails to the owner. The subject is what the `fix-scrape-bugs` skill keys on. */
 @Injectable()
@@ -31,15 +31,6 @@ export class ScrapeAlertService {
     });
   }
 
-  /** The scheduled scrape could not even be started (the database was unreachable, say). */
-  async tickFailed(error: Error): Promise<void> {
-    await mailer.sendMail({
-      to: process.env.MAILER_ME,
-      subject: 'Scrape bank txs failed: the scheduled run could not start',
-      text: `Error:\n${error.message}\n\nNo bank was scraped.`,
-    });
-  }
-
   /** The gap since the bank's last successful scrape is longer than a run reaches on its own. */
   async monthsSkipped(run: Run, skipped: string[]): Promise<void> {
     await mailer.sendMail({
@@ -50,6 +41,29 @@ export class ScrapeAlertService {
         `Scraped now: ${run.params.months.join(', ')}`,
         `NOT scraped: ${skipped.join(', ')}`,
         `To backfill them: POST /scrape/${run.bankKey} with {"months": ${JSON.stringify(skipped)}}`,
+      ].join('\n\n'),
+    });
+  }
+
+  /** The transfer-history step failed, contradicted stored entries, or may have missed a range. */
+  async historyNeedsAttention(run: Run, result: RunResult): Promise<void> {
+    await mailer.sendMail({
+      to: process.env.MAILER_ME,
+      subject: `Scrape bank txs: transfer history needs attention for ${run.bankKey}`,
+      text: [
+        `The statements of run ${run.runId} were scraped and stored; only the transfer history needs a look.`,
+        ...(result.detailsError ? [`Error:\n${result.detailsError.message}`] : []),
+        ...(result.detailsError?.tracePath ? [`Trace: ${result.detailsError.tracePath}`] : []),
+        ...(result.detailConflicts
+          ? [`Entries the bank now shows differently than stored: ${result.detailConflicts}`]
+          : []),
+        ...(result.detailsGap?.length
+          ? [
+              `Ranges that may have aged out of the bank's history unseen:\n${result.detailsGap
+                .map((g) => `${g.account} ${g.source}: ${g.from} – ${g.to}`)
+                .join('\n')}`,
+            ]
+          : []),
       ].join('\n\n'),
     });
   }

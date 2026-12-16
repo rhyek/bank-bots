@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { bankKeyParamsSchema, runIdParamsSchema, scrapeBodySchema } from './scrape.dto';
+import {
+  bankKeyParamsSchema,
+  runIdParamsSchema,
+  scrapeAllBodySchema,
+  scrapeBodySchema,
+} from './scrape.dto';
 
 test('scrape body: an empty body is accepted, and is not a dry run', () => {
   assert.deepEqual(scrapeBodySchema.parse({}), { dryRun: false });
@@ -47,4 +52,17 @@ test('run id param: only a uuid is accepted', () => {
     runIdParamsSchema.safeParse({ runId: '0199b1c2-7a3e-7c1d-9f00-2b6d1e4a5c77' }).success,
     true,
   );
+});
+
+test('scrape-all body: no body, a dry run, a history budget', () => {
+  assert.deepEqual(scrapeAllBodySchema.parse(undefined), { dryRun: false });
+  assert.deepEqual(scrapeAllBodySchema.parse({ dryRun: true, historyDetailPages: 4 }), {
+    dryRun: true,
+    historyDetailPages: 4,
+  });
+});
+
+test('scrape-all body: months and account belong to one bank, not to every bank', () => {
+  assert.equal(scrapeAllBodySchema.safeParse({ months: ['2026-09'] }).success, false);
+  assert.equal(scrapeAllBodySchema.safeParse({ account: '1' }).success, false);
 });

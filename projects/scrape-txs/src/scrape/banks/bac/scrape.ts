@@ -1,4 +1,4 @@
-import { db, type bankTx } from '@bank-bots/db';
+import { bankAccount, type bankTx, db, type DetailSource } from '@bank-bots/db';
 import dayjs from 'dayjs';
 import customParseFormat from 'dayjs/plugin/customParseFormat.js';
 import type { Page } from 'playwright';
@@ -6,13 +6,20 @@ import { isMatching } from 'ts-pattern';
 import type { z } from 'zod';
 import type { bacSchema } from '~/bank-config/config-schema';
 import type { BankCredentials } from '~/credentials/bitwarden';
+import { loadHistoryState } from '../../detail/detail-store';
+import type { HistoryBudget } from '../../detail/history-budget';
+import type { HistoryOutcome } from '../../detail/history-types';
 import { ensureBankAccount } from '../bank-accounts';
 import { numberOccurrences } from '../occurrences';
 import { type ScrapeLog, waitRandomMs } from '../utils';
+import { type HistoryAccount, scrapeBacHistory } from './history';
 
 dayjs.extend(customParseFormat);
 
 const NO_TXS_DESCRIPTION = 'No hay detalle de movimientos';
+
+/** The history types the BAC flow reads (see `readHistory`). */
+const READ_SOURCES: readonly DetailSource[] = ['bac-transfers'];
 
 /**
  * Reads the statement table once the page has actually switched to `month`. Picking a month
@@ -66,12 +73,15 @@ export async function bacScrape({
   months,
   page,
   log,
+  historyBudget,
 }: {
   bankKey: string;
   config: z.infer<typeof bacSchema> & { auth: BankCredentials };
   months: dayjs.Dayjs[];
   page: Page;
   log: ScrapeLog;
+  /** The site's history allowance for this batch; no history step without one. */
+  historyBudget?: HistoryBudget;
 }) {
   log.info(
     { country: config.country, months: months.map((m) => m.format('YYYY-MM')) },
@@ -85,7 +95,9 @@ export async function bacScrape({
   await page.goto('https://www.baccredomatic.com/');
   await waitRandomMs();
   await page.locator('[data-country]').filter({ hasText: config.country }).click();
-  await page.waitForLoadState('networkidle');
+  // Not 'networkidle': the country page's ad/analytics trackers never let the network go quiet
+  // (since 2026-11-13). The next click waits for its own element.
+  await page.waitForLoadState('load');
   await waitRandomMs();
   await page.locator('.secondary-menu__item').filter({ hasText: 'Banca en Línea' }).click();
   await waitRandomMs();
@@ -117,12 +129,14 @@ export async function bacScrape({
   }
   await page.waitForURL(dashboardUrl);
   const host = await page.evaluate(() => window.location.host);
+  const historyAccounts: HistoryAccount[] = [];
   for (const account of config.accounts) {
     const bankAccountId = await ensureBankAccount({
       bankKey,
       accountNumber: account.number,
       type: account.type,
     });
+    historyAccounts.push({ bankAccountId, number: account.number });
     let accountScrapedTxs: (typeof bankTx.$inferInsert)[] = [];
     const accountCurrentTxs = await db.query.bankTx.findMany({
       where: (t, { and, eq, inArray }) =>
@@ -364,6 +378,85 @@ export async function bacScrape({
       createTxs.push(...accountScrapedTxs);
     }
   }
-  await page.locator('a.icon-exit').click();
-  return { createTxs, deleteTxIds, runningBalances };
+  // The statements are complete. History work runs only now, and nothing it does — a throw, a lost
+  // session, a block — may fail or retry what was scraped above.
+  const history = historyBudget
+    ? await readHistory({
+        page,
+        host,
+        accounts: historyAccounts,
+        config,
+        budget: historyBudget,
+        log,
+      })
+    : null;
+  try {
+    await page.locator('a.icon-exit').click({ timeout: 10_000 });
+  } catch (error) {
+    log.warn({ reason: String(error) }, 'could not log out of BAC');
+  }
+  return { createTxs, deleteTxIds, runningBalances, history };
+}
+
+async function readHistory({
+  page,
+  host,
+  accounts,
+  config,
+  budget,
+  log,
+}: {
+  page: Page;
+  host: string;
+  accounts: HistoryAccount[];
+  config: z.infer<typeof bacSchema>;
+  budget: HistoryBudget;
+  log: ScrapeLog;
+}): Promise<HistoryOutcome> {
+  if (budget.stopped) {
+    return {
+      entries: [],
+      reads: [],
+      detailPagesRead: 0,
+      pending: 0,
+      gaps: [],
+      errors: [`skipped: ${budget.stopped}`],
+    };
+  }
+  try {
+    const state = await loadHistoryState(accounts.map((a) => a.bankAccountId));
+    const tracked = await db.select({ number: bankAccount.accountNumber }).from(bankAccount);
+    const read = await scrapeBacHistory({
+      page,
+      host,
+      accounts,
+      // Only local transfers for now. "Transferencias Internacionales" says it covers outgoing and
+      // incoming transfers, yet came back empty for an account with several inbound wires in the
+      // window (2026-12-15): it is not understood yet, so it is not read (see the design doc).
+      sources: READ_SOURCES,
+      loginCountry: config.country === 'Costa Rica' ? 'cr' : 'gt',
+      trackedNumbers: new Set(tracked.map((t) => t.number)),
+      state,
+      budget,
+      log,
+    });
+    return {
+      entries: read.entries,
+      reads: read.reads,
+      detailPagesRead: read.detailPagesRead,
+      pending: read.pending,
+      gaps: read.gaps,
+      errors: [...read.errors, ...(read.stopped ? [`stopped: ${read.stopped}`] : [])],
+    };
+  } catch (error) {
+    log.warn({ reason: String(error) }, 'transfer history step failed');
+    return {
+      entries: [],
+      reads: [],
+      detailPagesRead: 0,
+      pending: 0,
+      gaps: [],
+      errors: [String(error)],
+    };
+  }
 }
