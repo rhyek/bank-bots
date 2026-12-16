@@ -5,7 +5,7 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig({
   resolve: { tsconfigPaths: true },
   test: {
-    // Refuses to run anywhere but test mode against the local test database: see the file.
+    // Refuses to run anywhere but test profile against the local test database: see the file.
     setupFiles: ['./src/test/require-test-database.ts'],
     // Every test file here queries the SAME test database. Vitest runs files in parallel workers
     // by default, so a file that inserts or deletes a row could change the row count another file

@@ -51,7 +51,7 @@ async function lineWhere(what: string, predicate: (line: LogLine) => boolean): P
 before(async () => {
   app = spawn(
     process.execPath,
-    ['--import', '@swc-node/register/esm-register', 'example/structured-logger/main.ts'],
+    ['--import', '@oxc-node/core/register', 'example/structured-logger/main.ts'],
     { cwd: packageDir, env: { ...process.env, PORT: '0', LOG_LEVEL: 'debug' } },
   );
   app.stderr!.on('data', (chunk) => (output += chunk));
@@ -124,7 +124,7 @@ test('`timestamp` and `base` bring time and pid back when asked for', () => {
   `;
   const stdout = execFileSync(
     process.execPath,
-    ['--import', '@swc-node/register/esm-register', '--input-type=module', '--eval', script],
+    ['--import', '@oxc-node/core/register', '--input-type=module', '--eval', script],
     { cwd: packageDir, encoding: 'utf8' },
   );
   const line = JSON.parse(stdout.trim().split('\n').at(-1)!) as LogLine;

@@ -1,6 +1,6 @@
 {
   // @bank-bots/db is consumed as TypeScript source (its `exports` point at src), so there's no
-  // emit — consumers (scrape-txs via swc-node, the web app via Vite) transpile it. These options
+  // emit — consumers (scrape-txs and tx-payees via oxc-node, the web app via Vite) transpile it. These options
   // mirror scrape-txs so the lib type-checks identically in its own check and in consumers'.
   "compilerOptions": {
     "lib": ["ESNext"],

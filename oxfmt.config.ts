@@ -13,6 +13,9 @@ export default defineConfig({
     'projects/web/src/routeTree.gen.ts',
     // drizzle-kit output.
     'projects/db/drizzle/**',
+    // tx-payees' agents get these files verbatim as their system prompts; their examples rely on
+    // column alignment that formatting would collapse.
+    '.claude/skills/tx-identify/agents/**',
     // Vendored shadcn/ui CLI output, kept as the CLI writes it.
     'projects/web/src/components/ui/**',
   ],

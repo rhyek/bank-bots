@@ -1,12 +1,13 @@
 {
   "compilerOptions": {
+    // stackctl loads stackctl.config.ts with a plain `import()`: Node itself strips the types and
+    // resolves its imports, so it is checked by Node's ES module rules, not a bundler's.
     "target": "esnext",
-    "module": "esnext",
-    "moduleResolution": "bundler",
+    "module": "nodenext",
     "types": ["node"],
     "strict": true,
     "noEmit": true,
     "skipLibCheck": true
   },
-  "include": ["devtooie.config.ts"]
+  "include": ["stackctl.config.ts"]
 }

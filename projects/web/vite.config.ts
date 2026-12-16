@@ -11,18 +11,18 @@ import { defineConfig } from 'vite';
 // node_modules deps as REAL runtime imports rather than an opaque bundle.
 // `resolve.tsconfigPaths` makes the `~/` alias (from tsconfig paths) resolve at build.
 
-// The dev server binds `process.env.PORT` and nothing else — devtooie injects it (WEB_PORT in
+// The dev server binds `process.env.PORT` and nothing else — stackctl injects it (WEB_PORT in
 // .env.development). No fallback on purpose: Vite would otherwise quietly bind 5173, an unallocated
 // port — see ~/Dev/CLAUDE.md. `vite build` never binds, so it is exempt.
 function devPort(): number {
   const port = Number(process.env.PORT);
   if (!Number.isInteger(port)) {
-    throw new Error('PORT is not set — run the dev server through devtooie (`devtooie -p web`)');
+    throw new Error('PORT is not set — run the dev server through stackctl (`stackctl -s web`)');
   }
   return port;
 }
 
-// devtooie routes this app through its dev reverse proxy behind a TLS terminator, so the browser
+// stackctl routes this app through its dev reverse proxy behind a TLS terminator, so the browser
 // reaches it at PUBLIC_ORIGIN (https://web.<root domain>, injected next to PORT): Vite must allow
 // that Host, and its HMR websocket must ride the same TLS connection (port 443) instead of dialling
 // the Vite port directly. Absent PUBLIC_ORIGIN nothing changes.

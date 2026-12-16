@@ -1,15 +1,15 @@
-# bank-bots' infrastructure. devtooie runs it (`infra` in devtooie.config.ts): it brings the
-# services up before a session's packages start, and `devtooie infra up` does the same on its own.
+# bank-bots' infrastructure. stackctl runs it (`infra` in stackctl.config.ts): it brings the
+# services up before a session's packages start, and `stackctl infra up` does the same on its own.
 #
-# Never run a bare `docker compose …` here. devtooie names the Compose project
-# `bank-bots-<mode>`, so a bare command targets a different, empty project. Use
-#   devtooie [--mode test] infra docker-compose <args>
+# Never run a bare `docker compose …` here. stackctl names the Compose project
+# `bank-bots-<profile>`, so a bare command targets a different, empty project. Use
+#   stackctl [--profile test] infra docker-compose <args>
 #
-# Every ${VAR} comes from the mode's .env file, which devtooie hands to Compose: the DB_* block of
+# Every ${VAR} comes from the profile's .env file, which stackctl hands to Compose: the DB_* block of
 # .env.test, which also builds DATABASE_URL from the same pieces.
 #
-# `db` is DISABLED in development mode (devtooie.config.ts): development still uses the real
-# database on Supabase. It runs in test mode, where it is the only database anything can reach.
+# `db` is DISABLED in the development profile (stackctl.config.ts): development still uses the real
+# database on Supabase. It runs in the test profile, where it is the only database anything can reach.
 services:
   db:
     # 15, to match Supabase: the migrations are written for it (it has no uuidv7(), for one).

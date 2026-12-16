@@ -8,7 +8,7 @@
     "lint:fix": "oxlint --fix",
     "format": "oxfmt",
     "prepare": "simple-git-hooks",
-    "dev": "devtooie",
+    "dev": "stackctl",
     "format:check": "oxfmt --check"
   },
   "simple-git-hooks": {
@@ -21,10 +21,10 @@
     "oxlint": "^1.89.0",
     "oxlint-tsgolint": "^7.0.2005",
     "simple-git-hooks": "^2.13.1",
-    "typescript": "~6.0.3"
+    "typescript": "~7.0.2"
   },
   "dependencies": {
     "@rhyek/oxc-config": "workspace:*",
-    "devtooie": "link:../published/devtooie/packages/devtooie"
+    "stackctl": "^0.13.0"
   }
 }

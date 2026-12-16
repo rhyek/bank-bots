@@ -8,7 +8,8 @@ import type { OxlintConfig } from 'oxlint';
 // holds most, and the rest (`no-fallthrough`, `no-explicit-any`, `require-await`,
 // `only-throw-error`, …) fire only when named. `base` turns every one of them on, by category or
 // by name, except the `no-unsafe-*` rules and `no-unnecessary-type-assertion` (see below), and
-// adds the rules below that catch bugs rather than enforce a style.
+// adds the rules below that catch bugs rather than enforce a style, and the ones that keep the code
+// ES modules only.
 //
 // oxlint does not format, and none of these rules fights a formatter: the `style` category, where
 // such rules live, stays off.
@@ -19,10 +20,20 @@ export const ignorePatterns = [
   '**/node_modules/**',
   '**/dist/**',
   '**/build/**',
-  // Mirrored from the synced-utils repo, live and two-way: `--fix` in a consumer would rewrite the
-  // shared repo and every other consumer, so these files are linted there.
+  // Mirrored from the synced-utils repo, which lints it with the shared rules: a consumer's rules are
+  // its own (a banned import, an extra plugin), and code shared by every consumer can't meet them all.
   'synced-utils/**',
 ];
+
+// What `base`'s `eslint/no-restricted-imports` bans: `createRequire`, under either name of Node's
+// `module`. A rule's options do not merge through `extends`, so a consumer that sets its own
+// `no-restricted-imports`, in `rules` or in an `overrides` entry, replaces these: it spreads them
+// into its own `paths`.
+export const commonJsRestrictedImports = ['node:module', 'module'].map((name) => ({
+  name,
+  importNames: ['createRequire'],
+  message: 'ES modules only: import the module instead.',
+}));
 
 export const base = {
   // `vitest`'s rules fire only on test and expect calls, so it is on everywhere: a test helper
@@ -163,6 +174,18 @@ export const base = {
       },
     ],
 
+    // --- ES modules only --------------------------------------------------------------------
+    // No `require`, `module.exports` or `__dirname`, and no `createRequire` to reach CommonJS from
+    // a module: `import`, `import()`, `import.meta.resolve` and `import.meta.dirname` do their
+    // jobs.
+    // `typescript/no-require-imports` (above) reports `require()` and `import x = require()`.
+    // `module.exports` and `exports.x`, and a `require()` outside a condition too.
+    'import/no-commonjs': 'error',
+    // The globals CommonJS defines: `require`, `module`, `exports`, `__dirname` and `__filename`.
+    'unicorn/prefer-module': 'error',
+    // `createRequire` from `node:module` or `module`, through `commonJsRestrictedImports` (above).
+    'eslint/no-restricted-imports': ['error', { paths: commonJsRestrictedImports }],
+
     // --- `suspicious` rules turned off ------------------------------------------------------
     // Nest modules and DTOs are empty or static-only classes.
     'typescript/no-extraneous-class': 'off',
@@ -201,6 +224,16 @@ export const base = {
     // input off the wire (`String(data.id)`), a database row whose bigint arrives as a string or
     // whose timestamp arrives as a Date. The rule trusts the type, and would remove the guard.
     'typescript/no-unnecessary-type-conversion': 'off',
+    // TODO: `typescript/no-unsafe-class-instance-assignment` belongs in this list, with this reason:
+    // NestJS types its options objects as classes (`NestApplicationContextOptions`), so it fires on
+    // every `NestFactory.create(…, { … })` literal; it also fires on every object-literal test fake
+    // typed as a class (bank-bots' `BwCli` and `ScrapeRunStore`, medicitas' `Mailer` and
+    // `WhatsAppSender`), which is the rule working as designed, so weigh that case before turning
+    // it off everywhere. It is also slow (oxc-project/oxc#30586) and has open false positives
+    // (oxc-project/oxc#30685, oxc-project/tsgolint#1387). oxlint added it in
+    // 1.95, and an older oxlint refuses a config that names a rule it doesn't know, so it waits
+    // until every consumer is on oxlint 1.95 or newer. Until then each consumer turns it off in its
+    // own `oxlint.config.ts`; when it moves here, remove it from theirs.
 
     // ---------------------------------------------------------------------------------------
     // `typescript/consistent-type-imports` is DELIBERATELY NOT ENABLED. Do not turn it on here.
