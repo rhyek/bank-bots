@@ -1,5 +1,9 @@
 # tx-payees — automatic payee/category matching
 
+> **The identification rules this document set down now live in the `tx-identify` skill**
+> (`.claude/skills/tx-identify/`), which is kept current and wins wherever the two differ. This
+> document is the record of the design and of the evidence at the time; it is not updated.
+
 > **Renamed after implementation.** The app formerly called `ai-agent` is now **`tx-payees`**
 > (`projects/tx-payees/`), and the module this spec calls `tx-payees` is now **`payee-resolver`**
 > (`TxPayees` → `PayeeResolver`). References to "ai-agent" below mean the app now named tx-payees.

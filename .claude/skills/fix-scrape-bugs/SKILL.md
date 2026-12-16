@@ -37,7 +37,7 @@ can't decide or do (see [When to stop](#when-to-stop-and-ask)).
 | Start a scrape                                          | `POST $S/scrape/<bankKey>`, where `S` is the service on its own port — see _Reproduce_ (the number lives in `.env.development`, never in a command) |
 | Follow a run                                            | `GET /scrape/runs/<runId>`; recent runs: `GET /scrape/runs` (the `scrape_run` table)                                                                |
 | A run's files                                           | `projects/scrape-txs/storage/runs/<runId>/` — `trace.zip` (failure only), `scraped.json` (dry run only)                                             |
-| Service log                                             | the devtooie session's logfile (`devtooie logs`), JSON lines; every line of a run carries `run.runId` + `run.bankKey`                               |
+| Service log                                             | the stackctl session's logfile (`stackctl logs`), JSON lines; every line of a run carries `run.runId` + `run.bankKey`                               |
 | DB                                                      | Supabase Postgres, tables `bank_tx` + `bank_account` + `scrape_run`; `DATABASE_URL` in repo-root `.env.local`                                       |
 
 `scrape-job.service.ts` runs a bank with **retries** (currently 2 attempts, 5 minutes apart), each
@@ -80,21 +80,21 @@ actions _before_ it succeeded (fast durations), so the DOM changed at exactly th
 
 ### 3 — Reproduce
 
-Scrapes are started over HTTP. First make sure the service is up — **check, don't start a devtooie
-session** (the `devtooie` skill explains why: a new session shuts the owner's running one down):
+Scrapes are started over HTTP. First make sure the service is up — **check, don't start a stackctl
+session** (the `stackctl` skill explains why: a new session shuts the owner's running one down):
 
 ```bash
 # The service on its own port. Works whether a session runs it or you started it alone; the public
-# hostname (https://scrape-txs.bank-bots-dev.workstation.rhyek.com) only answers in the first case.
-S=http://localhost:$(pnpm -s devtooie show-config | jq '.packages["scrape-txs"].port')
+# hostname (https://scrape-txs.bank-bots-dev.workstation.rhyek.com) only answers while a session runs.
+S=http://localhost:$(pnpm -s stackctl show-config | jq '.services["scrape-txs"].port')
 curl -s $S/status/health                       # {"status":"ok"} when it is up
 ```
 
-If it is not up and the owner has a devtooie session running without it, run just this package next
+If it is not up and the owner has a stackctl session running without it, run just this package next
 to that session, in the background, and stop it afterwards **by the PID you started**:
 
 ```bash
-pnpm devtooie cmd -p scrape-txs -c start       # PORT and the .env files are injected
+pnpm stackctl run scrape-txs start             # PORT and the .env files are injected
 ```
 
 Then run the failing bank and follow it:
@@ -121,8 +121,8 @@ What happens:
 - A BAC failure can take ~7–9 min (two attempts, each with 30 s timeouts, and a 5-minute pause
   before the retry). Poll the run; don't restart the service while it is running, that aborts it.
 - Code changes need a **restart of the service** to take effect (it does not watch files):
-  `POST /command/restart/scrape-txs` on the devtooie control API, or stop and start your own
-  `devtooie cmd` process.
+  `POST /command/service/restart/scrape-txs` on the stackctl control API, or stop and start your
+  own `stackctl run` process.
 
 Confirm the run's error matches the original diagnosis. Consistency matters: if your run fails
 differently every time, suspect flakiness/throttling rather than a DOM change — say so and dig in.
@@ -318,6 +318,28 @@ Concrete breakages seen on these scrapers — check here first when a symptom lo
   of **one** BAC key. If it passes, the block has lifted (it had after ~100 minutes): scrape the two
   keys for real one after the other, not together. If it is refused again, stop — that is the
   anti-bot case in [When to stop](#when-to-stop-and-ask), and more attempts can extend the block.
+
+### BAC country page never reaches `networkidle` — FIXED 2026-12-15
+
+- **Symptom:** both BAC keys fail from 2026-11-13 with `page.waitForLoadState: Timeout 30000ms
+  exceeded`, its log showing `"domcontentloaded" event fired` and `"load" event fired`. The trace's
+  last good step is the `[data-country]` click landing on `/es-gt`.
+- **Cause:** the country page's ad/analytics trackers (Google Ads, TikTok, LinkedIn, Bing…) keep
+  the network busy, so `networkidle` never arrives. Not a DOM change.
+- **Fix applied:** `waitForLoadState('networkidle')` → `'load'` in `bac/scrape.ts`; the next
+  click waits for its own element. Avoid `networkidle` anywhere on BAC's marketing site.
+
+### BAC transfer history (Histórico transaccional) — added 2026-12-15
+
+- A history failure never fails a run: look at the run's `result.detailsError` (and the email
+  `Scrape bank txs: transfer history needs attention for <bank>`), not its status. A failed history
+  step's trace is under the run's directory; a **dry run always keeps its trace**.
+- Seen while building it: a direct `goto` of `showTransferQuery.go` → 302 to `showError.go` (go
+  through the sidebar); sidebar entries are `<a>` without href (not `role=link`) inside clickable
+  `<div>`s; "Transferencias Internacionales" appears in the type selector only after the account is
+  selected; an outer layout `<tr>` also "contains" a row's reference — match the innermost row whose
+  own cell is exactly the reference. Selectors and flow: `projects/scrape-txs/CLAUDE.md` →
+  "Transfer history (BAC)".
 
 ### Diagnosing tips that generalize
 

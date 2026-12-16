@@ -63,7 +63,7 @@ All additive; one migration in `@bank-bots/db`.
 ### Placement
 
 `projects/web`, package `@bank-bots/web`. Registered in `pnpm-workspace.yaml` and
-`devtooie.config.ts` on port **3002** (`tx-payees` holds 3001).
+`stackctl.config.ts` on port **3002** (`tx-payees` holds 3001).
 
 Follows the `prepare-tanstack-start-app` conventions: srvx production server (no Nitro), `~/` src
 alias, Tailwind v4, custom client entry with StrictMode off, the same-origin CSRF middleware on
@@ -75,7 +75,7 @@ owner's machine alongside `tx-payees`; there is no collector and no operator to 
 `Dockerfile` is kept (it costs nothing and matches the other packages), but its `CMD` is a plain
 `node server.ts` with no `--import` tracer. Add one if this is ever deployed somewhere real.
 
-Dev runs through devtooie (`pnpm devtooie`), which injects the workspace `.env.local` — including
+Dev runs through stackctl (`pnpm stackctl`), which injects the workspace `.env.local` — including
 `DATABASE_URL` — into the package's process. The `dev` script is `vite dev`, so it hot-reloads.
 
 It consumes `@bank-bots/db` as TypeScript source over the workspace link (Vite transpiles it). That

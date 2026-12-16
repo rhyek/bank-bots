@@ -33,24 +33,28 @@ with a headless browser and normalized into Postgres.
 
 **Nothing runs in AWS anymore.** The scraper used to run daily on AWS Lambda (~13:00 UTC); those
 Lambdas, the Terraform `infra/`, the Serverless config and the GitHub Actions deploy workflow have
-all been torn down and deleted. The scraper is now a NestJS service that devtooie keeps running: it
-scrapes every bank at 07:00 (America/Guatemala) from its own cron schedule, and on demand over a REST
-endpoint (see "Running things"). On failure it emails an alert.
+all been torn down and deleted. The scraper is now a NestJS service run under stackctl. It has **no
+schedule of its own**: the daily run is a **Claude desktop scheduled task** (`bank-bots-daily`, 07:00
+America/Guatemala) that starts the stack, calls `POST /scrape` for every bank, fixes and re-runs a
+failed bank, runs tx-payees' sweep, fills the gaps it can match with high certainty, and reports
+(design: `docs/superpowers/specs/2026-12-15-scheduled-claude-run-design.md`). The in-app cron used to
+fire only while a stackctl session happened to be open, and missed a month that way. A failed run
+still emails an alert.
 
 ## Repository layout (pnpm monorepo)
 
 | Path                     | What                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `projects/db/`           | `@bank-bots/db` — shared Drizzle schema + client library. Owns the DB schema, migrations, and drizzle-kit. Consumed as **TypeScript source** (its `exports` point at `src/`; no build/emit) via the workspace link, by scrape-txs, tx-payees and web.                                                                                                                                                                                                                                                                                                                                                |
-| `projects/scrape-txs/`   | NestJS service around the Playwright scrapers: one daily cron that scrapes the three bank logins (the two BAC ones in turn, Banco Industrial alongside), a REST endpoint to scrape one on demand, and a `scrape_run` history. `https://scrape-txs.bank-bots-dev.workstation.rhyek.com`. Imports `@bank-bots/db`. See its own `CLAUDE.md`.                                                                                                                                                                                                                                                            |
+| `projects/scrape-txs/`   | NestJS service around the Playwright scrapers: REST endpoints to scrape every bank login as one batch (the two BAC ones in turn, Banco Industrial alongside) or one on demand, and a `scrape_run` history. No schedule of its own: the daily scheduled Claude task calls it. `https://scrape-txs.bank-bots-dev.workstation.rhyek.com`. Imports `@bank-bots/db`. See its own `CLAUDE.md`.                                                                                                                                                                                                             |
 | `projects/tx-payees/`    | NestJS service. Keeps a local SQLite **replica** of Postgres and runs its **`payee-resolver`** module, which matches unmapped transactions to a payee + category in three tiers: exact description, `matching_rule` regex, then an **agent** (Claude Agent SDK) that can research a merchant and create the payees/rules its answer needs. Before those, it marks **transfers** between two tracked accounts (`transfer_bank_account_id`), which get no payee. It also records **location**: where each payee is, and where the owner was when each transaction was bought. See its own `CLAUDE.md`. |
 | `projects/web/`          | `@bank-bots/web` — TanStack Start (SSR) web app for browsing transactions: a YNAB-style transactions list with payee/category, time-window + search filters, and inline payee/category editing, plus a **Spending** page (per-month inflow/outflow/left-over + a category-group breakdown, drilling into a figure's transactions and on into the transactions list with that row highlighted). Reads/writes Postgres via server functions over `@bank-bots/db`. `https://web.bank-bots-dev.workstation.rhyek.com`. See its own `CLAUDE.md`.                                                          |
-| `devtooie.config.ts`     | Local dev orchestration (see "Running" below).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `docker-compose.yaml`    | The repo's infrastructure, run by devtooie's `infra`: one service, `db` (Postgres 15). **Disabled in development mode**, which still uses Supabase; it is test mode's database.                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `stackctl.config.ts`     | Local dev orchestration (see "Running" below).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `docker-compose.yaml`    | The repo's infrastructure, run by stackctl's `infra`: one service, `db` (Postgres 15). **Disabled in the development profile**, which still uses Supabase; it is test profile's database.                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `.env.development`       | Committed. The **port allocation** — bank-bots' block of `~/Dev/reserved_port_ranges.txt`, one `*_PORT` per service plus the dev reverse proxy's — and `ROOT_DOMAIN`. The only place a port number is written.                                                                                                                                                                                                                                                                                                                                                                                       |
-| `.env.test`              | Committed. Test mode's twin of the above (every port + 25) plus the `DB_*` settings of the local `db` container, from which it builds `DATABASE_URL` and which the compose file interpolates. See "Test mode".                                                                                                                                                                                                                                                                                                                                                                                       |
-| `.env.development.local` | Secret (gitignored), **development mode only**: `DATABASE_URL` for the real database on Supabase. Kept out of `.env.local` on purpose, so test mode never loads it.                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `.env.local`             | Secrets (gitignored) for every mode: `MAILER_*`. The scraper's Bitwarden bot credentials are in `projects/scrape-txs/.env.local`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `.env.test`              | Committed. Test profile's twin of the above (every port + 25) plus the `DB_*` settings of the local `db` container, from which it builds `DATABASE_URL` and which the compose file interpolates. See "Test profile".                                                                                                                                                                                                                                                                                                                                                                                 |
+| `.env.development.local` | Secret (gitignored), **development profile only**: `DATABASE_URL` for the real database on Supabase. Kept out of `.env.local` on purpose, so the test profile never loads it.                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `.env.local`             | Secrets (gitignored) for every profile: `MAILER_*`. The scraper's Bitwarden bot credentials are in `projects/scrape-txs/.env.local`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 
 ## The banks
 
@@ -87,10 +91,9 @@ array), scraped in one login session.
 A NestJS 12 service; its own `CLAUDE.md` has the module layout, the isolation rules and the REST
 contract. The short version:
 
-- `src/scrape/scrape-schedule.service.ts` — the one cron: daily at 07:00 `America/Guatemala`, it
-  starts a **batch** of the three bank keys.
-- `src/scrape/scrape.controller.ts` — `POST /scrape/:bankKey` (body: `months`, `account`, `dryRun`;
-  answers `202` at once), `GET /scrape/runs/:runId`, `GET /scrape/runs`. Validated with `nestjs-zod`.
+- `src/scrape/scrape.controller.ts` — `POST /scrape` (a **batch** of every bank key: what the daily
+  scheduled task calls), `POST /scrape/:bankKey` (body: `months`, `account`, `dryRun`), both answering
+  `202` at once; `GET /scrape/runs/:runId`, `GET /scrape/runs`. Validated with `nestjs-zod`.
 - `src/scrape/scrape-runs.service.ts` — a batch stores a `scrape_run` row per bank, fetches the
   credentials of all its banks in **one** Bitwarden session (`src/credentials/`), then forks into
   one job per bank. One bank per run at a time (a second request gets `409`). A failed run emails a
@@ -111,14 +114,14 @@ contract. The short version:
   imports `{ db, bankTx, inArray, … }` from `@bank-bots/db`; reads use the RQB (`db.query.*`),
   writes/tx use the core API (`insert().onConflictDoUpdate()`, `delete()`, `db.transaction()`). It's
   consumed as **TS source** — no build/emit, so no `.js` extensions in its imports; consumers
-  transpile it (scrape-txs via swc-node, the web app via Vite). Not a devtooie package (no process);
+  transpile it (scrape-txs and tx-payees via oxc-node, the web app via Vite). Not a stackctl service (no process);
   the workspace link + package `exports` wire it in.
 
 **Months**: if none are requested, a run covers every month from 10 days before the bank's last
 successful full scrape (read from `scrape_run`) through the current month — and never fewer than the
 current month plus the previous one through the 10th, which catches late-posting transactions. So a
 gap (the machine asleep at 07:00 for a week across a month end) is covered by the next run that does
-happen; there is no catch-up of the missed tick itself. That reach is capped at 4 months: older
+happen; a missed day is not re-run. That reach is capped at 4 months: older
 months are not scraped, and the owner is emailed the list to backfill by hand.
 
 **Upsert semantics** (`scrape-job.service.ts` + the per-bank scrapers): each account is first resolved to its
@@ -130,7 +133,7 @@ the bank site) and removes them — so a scrape reconciles a month, it doesn't j
 
 ## Database schema (Supabase Postgres)
 
-Twelve tables, all **singular**. **RLS is disabled** (the DB is reached only via a direct Postgres
+Fourteen tables, all **singular**. **RLS is disabled** (the DB is reached only via a direct Postgres
 connection, which bypasses RLS). Supabase's Data API (REST + GraphQL) cannot reach them: its
 `anon`/`authenticated` roles hold no privilege on any table, nor on tables created later (migration
 0018 revoked both). Never grant to those roles — with RLS off, a grant publishes the table.
@@ -192,7 +195,9 @@ bank's balance.
 **`scrape_run`** — one row per scrape of one bank login, written by `scrape-txs` (`id` uuidv7,
 `bank_key`, `trigger` = `schedule`|`manual`, `status` = `running`|`succeeded`|`failed`, `started_at`,
 `finished_at`, `months` text[] = the statement months scraped, `account` = set when only one account
-was scraped, `dry_run`, `result` jsonb = `{ upserted, deleted, balancesUpdated, dryRunPath? }`,
+was scraped, `dry_run`, `result` jsonb = `{ upserted, deleted, balancesUpdated, dryRunPath?, details?,
+detailPagesRead?, detailsPending?, detailConflicts?, detailsError?, detailsGap? }` (the `details*`
+fields are the BAC transfer-history step's),
 `error` jsonb = `{ message, stage, tracePath? }`). It is the run history the REST endpoints serve,
 and what a run with no months requested reads to decide how far back to scrape: the newest row that
 is `succeeded`, not `dry_run`, has no `account`, and covered the month it ran in. A row left
@@ -214,6 +219,36 @@ lookup rests on could still change, and such a transaction is looked up again on
 And **`type = 'transfer'`** rows: one per side of a transfer `tx-payees` marked, with
 `data = { rule, partnerTxId }`: the transfer rule that recognised it, and the other side's row when
 that could be told apart. So **any query for payee verdicts must filter on `type`**.
+
+The daily scheduled task's own assignments are **`claude`** rows (`data = { reasoning, evidence,
+categorySource }`), written by tx-payees' `assign` script; they count as set by hand.
+
+Transfer bank detail adds five more: **`counterparty`** (a payee taken from an earlier transfer to
+the same counterparty account; `data.replaced` when it replaced an automated payee),
+**`payee-category`** (the category copied from that payee's most recent categorized transaction),
+**`ai-category`** (the category-only AI pass, when the payee has no category yet), **`category-none`**
+(that pass declined; terminal for the category until the evidence changes), and **`evidence`** (the
+transaction was looked at again with new detail and nothing changed). Every automated verdict
+records `data.evidenceHash` — the joined `bank_tx_detail.evidence_hash`, or null — and a transaction
+is re-opened when its current evidence differs. See `projects/tx-payees/CLAUDE.md`.
+
+**`bank_tx_detail`** — what a bank's own history pages say about a movement its statement shows only
+by a reference; today BAC's **Histórico transaccional** (who a transfer went to or came from, their
+bank and account, the owner's note). One row per history entry (`source` = `bac-transfers` |
+`bac-international-transfers`, `reference`, `direction`, `date` = the send date, `amount_cents`
+signed like `bank_tx`, `counterparty_name` / `_bank` / `_account` / `_account_id` (canonical, what
+matching compares), `memo`, `data` jsonb, `evidence_hash`, `detail_fetched_at` = null while only the
+list row is known). Unique on `(bank_account_id, source, reference, date, amount_cents)`. Written by
+`scrape-txs`, replicated to `tx-payees`. It joins to `bank_tx` by evidence, never a stored FK:
+account + reference (= `doc_no`) + amount + posting 0–10 days later, one-to-one in both directions
+(`projects/db/src/detail-join.ts`). Third parties' account numbers live here by the owner's choice
+(2026-12-15) and are never passed to an AI agent. An entry whose counterparty is one of the owner's
+own **untracked** accounts is stored with every counterparty field empty
+(`status = 'own-untracked-account'`). Design: `docs/superpowers/specs/2026-12-15-bank-tx-detail-design.md`.
+
+**`bank_tx_detail_read`** — `(bank_account_id, source)` → `last_complete_date`: how far each
+account's history has been read completely. A read starts 15 days before it (or at the oldest entry
+still waiting for its detail page); no `id`, not replicated.
 
 **`owner_day_location`** — where the owner was on each calendar day (UTC-6): `date` (primary key),
 `country` (ISO alpha-2, null when unknown), `location`, `basis` (`observed` by the location tracker
@@ -249,15 +284,9 @@ synced survived to match, so older `bank_tx` rows with no YNAB counterpart staye
 budget had **no** native YNAB transfers, so the import set no `transfer_bank_account_id`.)
 
 `payee.country` / `location` / `location_kind` say where **the business** is, and are set by
-`tx-payees`' payee location matcher (an agent with web search), once per payee:
-
-| `location_kind` | Meaning                                                                                 | `country`                                                                                                             | `location`                            |
-| --------------- | --------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
-| `local`         | one physical place                                                                      | set                                                                                                                   | set, e.g. `Las Catalinas, Guanacaste` |
-| `chain`         | several branches, paid in person (supermarket, petrol, pharmacy, fast food)             | the country when all its branches are in one (La Torre: `GT`); **null for a brand found in many** (Subway, Starbucks) | null                                  |
-| `remote`        | paid without going anywhere: online services, and bills (phone, insurance, memberships) | where the company is based; null if that could not be found                                                           | null                                  |
-| `unknown`       | looked up, not determinable (or not a business)                                         | null                                                                                                                  | null                                  |
-| _NULL_          | not looked up yet                                                                       | null                                                                                                                  | null                                  |
+`tx-payees`' payee location matcher (an agent with web search), once per payee. `location_kind` is
+`local`, `chain`, `remote`, `unknown`, or NULL (not looked up yet); what each means and how a payee
+is classified is the `tx-identify` skill's (`.claude/skills/tx-identify/agents/payee-location.md`).
 
 `location_kind` is the terminal marker: the matcher runs only while it is NULL. To re-ask, set it
 back to NULL: `UPDATE payee SET location_kind = NULL WHERE id = '<id>';`
@@ -291,7 +320,7 @@ blob (which accounts to scrape). Shape:
 > through the `bw` CLI (`src/credentials/`: unlock → `sync` → `get item` per bank → lock), logged in as a
 > dedicated read-only bot account whose CLI state is in `storage/bitwarden-cli/`. The bot's
 > `BW_CLIENTID` / `BW_CLIENTSECRET` / `BW_PASSWORD` are in `projects/scrape-txs/.env.local`
-> (gitignored; single-quote values containing `$`, or devtooie's loader expands them). Username and
+> (gitignored; single-quote values containing `$`, or stackctl's loader expands them). Username and
 > password are the item's own login fields; Bi en Línea's "Código" is its `campoInstalacion` custom
 > field. A Bitwarden failure fails the run before any browser opens.
 >
@@ -300,25 +329,26 @@ blob (which accounts to scrape). Shape:
 
 ## Running things
 
-Local runs go through **devtooie** (see the `devtooie` skill / `node_modules/devtooie/docs`). Each
-service has a port in the committed `.env.development` and a public dev hostname: devtooie's dev
+Local runs go through **stackctl** (see the `stackctl` skill / `node_modules/stackctl/docs`). Each
+service has a port in the committed `.env.development` and a public dev hostname: stackctl's dev
 reverse proxy serves `https://<package>.bank-bots-dev.workstation.rhyek.com` (`scrape-txs`, `tx-payees`,
 `web`) for as long as a session is running, with a status page for a package that is stopped.
-`pnpm devtooie show-config` prints every resolved port and origin; nothing else should repeat a
-number. The scraper scrapes on its own schedule, and a scrape is started by hand over HTTP.
+`pnpm stackctl show-config` prints every resolved port and origin; nothing else should repeat a
+number. Every scrape is started over HTTP: by the daily scheduled task, or by hand.
 
 ```bash
 S=https://scrape-txs.bank-bots-dev.workstation.rhyek.com
 # Scrape one bank. Answers 202 with the run; body fields are all optional.
+curl -s -X POST $S/scrape                 # every bank, one batch (what the daily task calls)
 curl -s -X POST $S/scrape/<bankKey> -H 'content-type: application/json' \
   -d '{"months": ["2026-05", "2026-06"], "dryRun": true}'   # also: "account": "<number>"
 curl -s $S/scrape/runs/<runId>   # running | succeeded | failed (+ result / error)
 curl -s $S/scrape/runs           # the 50 most recent runs
 
-# The service alone, when no devtooie session is running it (PORT + .env injected). The hostname
-# only answers for a package the running session runs, so reach this one on its port:
-pnpm devtooie cmd -p scrape-txs -c start
-S=http://localhost:$(pnpm -s devtooie show-config | jq '.packages["scrape-txs"].port')
+# The service alone, when no stackctl session is running it (PORT + .env injected). The hostname
+# only answers while a stackctl session runs the proxy, so reach this one on its port:
+pnpm stackctl run scrape-txs start
+S=http://localhost:$(pnpm -s stackctl show-config | jq '.services["scrape-txs"].port')
 
 # Typecheck
 pnpm -C projects/db run typecheck          # @bank-bots/db (source-only lib)
@@ -328,10 +358,10 @@ pnpm -C projects/tx-payees run typecheck
 pnpm -C projects/tx-payees test             # node --test (TxMatcher unit tests)
 
 # DB migrations (Drizzle) — live in @bank-bots/db. Edit projects/db/src/schema.ts, then, from the
-# repo root, through devtooie so DATABASE_URL is the development one (the REAL database):
-pnpm devtooie cmd -- pnpm -C projects/db db:generate   # diff schema.ts → new drizzle/NNNN_*.sql migration
-pnpm devtooie cmd -- pnpm -C projects/db db:migrate    # apply pending migrations (tracked in drizzle.__drizzle_migrations)
-# (The test database is migrated for you by `pnpm devtooie --mode test infra up`.)
+# repo root, through stackctl so DATABASE_URL is the development one (the REAL database):
+pnpm stackctl exec -- pnpm -C projects/db db:generate  # diff schema.ts → new drizzle/NNNN_*.sql migration
+pnpm stackctl exec -- pnpm -C projects/db db:migrate   # apply pending migrations (tracked in drizzle.__drizzle_migrations)
+# (The test database is migrated for you by `pnpm stackctl --profile test infra up`.)
 # pnpm -C projects/db db:pull      # (rarely) re-introspect the live DB back into schema.ts
 # The pre-existing tables were baselined into Drizzle's journal once via drizzle/stamp_baseline.sql,
 # so `migrate` skips the 0000 baseline and only applies later migrations.
@@ -342,63 +372,71 @@ pnpm devtooie cmd -- pnpm -C projects/db db:migrate    # apply pending migration
 # hand-authored snapshot by re-running `db:generate` and expecting "No schema changes").
 
 # tx-payees app: replica + payee-resolver. Matches unmapped transactions on boot, then continuously.
-pnpm devtooie cmd -p tx-payees -c start              # (it refuses to start without PORT)
+pnpm stackctl run tx-payees start                    # (it refuses to start without PORT)
 pnpm -C projects/tx-payees run seed-matching-rules   # one-shot, idempotent; seeds matching_rule
+# The daily run's two tx-payees entry points (see projects/tx-payees/CLAUDE.md):
+curl -s -X POST https://tx-payees.bank-bots-dev.workstation.rhyek.com/payee-resolver/sweep   # sweep, wait, report
+pnpm stackctl --profile development exec tx-payees -- pnpm -s run assign -- --tx <id> --payee <name> --reasoning '…' --dry-run
 
 # web app: the transactions list. Hot-reloading dev server at https://web.bank-bots-dev.workstation.rhyek.com
-# (devtooie injects PORT, PUBLIC_ORIGIN and DATABASE_URL).
-pnpm devtooie                                # whole workspace
-pnpm devtooie cmd -p web -c dev              # just the web app
-pnpm devtooie --mode test cmd -p web -c test # vitest, against the test database only (see "Test mode")
+# (stackctl injects PORT, PUBLIC_ORIGIN and DATABASE_URL).
+pnpm stackctl                                # whole workspace
+pnpm stackctl run web dev                    # just the web app
+pnpm stackctl --profile test run web test       # vitest, against the test database only (see "Test profile")
 pnpm -C projects/web run typecheck
 pnpm -C projects/web run build                # must pass: proves the ~/ alias + srvx bundle emit
 ```
 
-Inspect the DB directly with `pnpm devtooie cmd -- sh -c 'psql "$DATABASE_URL"'` (add `--mode test`
+Inspect the DB directly with `pnpm stackctl exec -- sh -c 'psql "$DATABASE_URL"'` (add `--profile test`
 for the test database).
 
-**devtooie is the only env loader.** There is no `.envrc` (the old one exported the secrets into
+**stackctl is the only env loader.** There is no `.envrc` (the old one exported the secrets into
 every shell, where it outranked the env files). A shell here has none of these variables; a
-command gets a package's environment through `pnpm devtooie cmd -p <package> -- <command>`.
+command gets a service's environment through `pnpm stackctl exec <service> -- <command>`.
 
-### Test mode
+### Test profile
 
-`--mode test` is a second copy of the stack that cannot reach the real database:
+`--profile test` is a second copy of the stack that cannot reach the real database:
 
 - **Its own database**: the `db` service of `docker-compose.yaml` (Postgres 15, loopback only),
-  run by devtooie's `infra`. `.env.test` states its `DB_*` settings once and builds `DATABASE_URL`
-  from them. The Supabase URL is in `.env.development.local`, which test mode never loads. A
+  run by stackctl's `infra`. `.env.test` states its `DB_*` settings once and builds `DATABASE_URL`
+  from them. The Supabase URL is in `.env.development.local`, which the test profile never loads. A
   `DATABASE_URL` exported in the shell would still outrank the file: the seed and the web tests
   each refuse a database that is not local, but the migration step applies to whatever it is
-  given, so don't run test-mode infra from a shell that exports the real one.
+  given, so don't run test-profile infra from a shell that exports the real one.
 - **Seeded when it is created**: every `infra up` applies pending migrations; the seed
   (`projects/db/seed/test-data.ts`, an invented household ledger) is written only into a `fresh`
   database — its first start, and after `infra destroy` or `infra up --reset db`. What a session
-  writes afterwards stays until then, so **`pnpm devtooie --mode test infra up --reset db` is how
+  writes afterwards stays until then, so **`pnpm stackctl --profile test infra up --reset db` is how
   to get the seed back**. The totals the web tests assert are the seed's `SEED_FACTS`, which the
   seed re-derives from its own rows when it runs; change a row and its fact together, then reset.
 - **Its own ports and hostnames**: `.env.test` (the development ports + 25) and
   `https://<package>.bank-bots-test.workstation.rhyek.com`.
 - **tx-payees** gets its own replica file and runs no agents (`projects/tx-payees/.env.test`).
-- **Do not run scrape-txs in test mode**: it has no off switch, so it would log in to the real
-  banks at 07:00 and, with an empty `config` table, email a failure alert.
+- **Do not scrape in the test profile**: its `config` table is empty, so a `POST /scrape` there
+  fails and emails a failure alert.
 
 ```bash
-pnpm devtooie --mode test infra up            # start the database, migrate (and seed it if new), exit
-pnpm devtooie --mode test infra up --reset db # wipe it and start again from the seed
-pnpm devtooie --mode test cmd -p web -c test  # the web tests (they refuse to run in any other mode)
-pnpm devtooie --mode test infra docker-compose exec db psql -U bank_bots
-pnpm devtooie --mode test infra down          # stop it; the data is kept
+pnpm stackctl --profile test infra up            # start the database, migrate (and seed it if new), exit
+pnpm stackctl --profile test infra up --reset db # wipe it and start again from the seed
+pnpm stackctl --profile test run web test        # the web tests (they refuse to run in any other profile)
+pnpm stackctl --profile test infra docker-compose exec db psql -U bank_bots
+pnpm stackctl --profile test infra down          # stop it; the data is kept
 # `infra destroy` and `infra up --reset` DELETE the test data (the seed comes back on the next
 # start). Never a bare `docker compose`.
 ```
 
 The web tests (`projects/web`, vitest) write to the database, so they run only here:
-`src/test/require-test-database.ts` stops the suite unless the mode is `test` and the database is
+`src/test/require-test-database.ts` stops the suite unless the profile is `test` and the database is
 local. The tx-payees and scrape-txs specs use in-memory fakes and need no database.
 
 ## Conventions & gotchas
 
+- **How a transaction is identified is written once, in the `tx-identify` skill**
+  (`.claude/skills/tx-identify/`): the bar for assigning a payee, the evidence to look for and in
+  what order, how statement lines read, the category and location rules, and the owner's decisions.
+  tx-payees' five agents load their instructions from its `agents/` folder, the daily scheduled task
+  follows it for its gap-filling step, and `/tx-identify` runs it by hand. Change a rule there.
 - **Scrapers break when a bank changes its site DOM** (a selector stops matching → 30s Playwright
   timeout). The **`fix-scrape-bugs` skill** documents the full diagnose→reproduce→fix loop and the
   trace-analysis cookbook; use it whenever a scrape fails or you're handed a trace/log. Known past

@@ -1,7 +1,7 @@
 # scrape-txs as a NestJS service
 
 **Date:** 2026-10-04
-**Component:** `projects/scrape-txs`, `projects/db`, `devtooie.config.ts`, `~/Dev/reserved_port_ranges.txt`
+**Component:** `projects/scrape-txs`, `projects/db`, `stackctl.config.ts`, `~/Dev/reserved_port_ranges.txt`
 **Status:** approved and implemented on 2026-10-04. Where the build departs from this document,
 "Implementation notes" at the end says how and why.
 
@@ -37,7 +37,7 @@ redesigned. They move, and they log through the service's logger; nothing else a
 | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | `src/console.ts` + `commander` (`--bank-key`, `--month`, `--account`, `--json`, `--trace-dir`) | `POST /scrape/:bankKey` with a JSON body. The CLI is deleted.                                                                         |
 | `run()` in `src/lib/run.ts` does everything for one bank and ends the DB pool                  | Split into the credentials service, the batch/registry service and the one-bank job. The pool stays open for the life of the process. |
-| Run on demand through `devtooie cmd scrape-txs -c start -- …`                                  | An always-on devtooie package with a port and a healthcheck.                                                                          |
+| Run on demand through `stackctl cmd scrape-txs -c start -- …`                                  | An always-on stackctl package with a port and a healthcheck.                                                                          |
 | `console.log`                                                                                  | The structured logger from `@rhyek/nestjs-utils`, as in `tx-payees`.                                                                  |
 | Traces in `storage/playwright-traces/`, or `--trace-dir`                                       | One directory per run: `storage/runs/<runId>/`.                                                                                       |
 
@@ -289,9 +289,9 @@ the Bitwarden wrapper's errors quote `bw`'s stderr, which names commands and ite
 
 - **Port.** bank-bots has no block in `~/Dev/reserved_port_ranges.txt`. Claim block 25
   (22250–22299) for it, move "Next free block" to 26, and give `scrape-txs` port **22250**, recorded
-  in `devtooie.config.ts`. `tx-payees` (3001) and `web` (3002) sit outside the pool and are not
+  in `stackctl.config.ts`. `tx-payees` (3001) and `web` (3002) sit outside the pool and are not
   moved here.
-- **devtooie.** `scrape-txs` becomes `command: ['start', { watches: false }]` with that port and a
+- **stackctl.** `scrape-txs` becomes `command: ['start', { watches: false }]` with that port and a
   `/status/health` healthcheck; `selectable: false` goes away. No watch mode: a reload in the middle
   of a scrape would kill it.
 - **Dependencies.** Upgrade `playwright` (above). Add `@nestjs/common`, `@nestjs/core`, `@nestjs/platform-express` (`^12`, the
@@ -300,7 +300,7 @@ the Bitwarden wrapper's errors quote `bw`'s stderr, which names commands and ite
   projects/scrape-txs`. Remove `commander`.
 - **tsconfig.** Aligned with `tx-payees` (decorator flags, `~/` alias), keeping the `DOM` lib the
   Playwright flows need for code that runs in the page.
-- **Environment.** No new variables. `PORT` comes from devtooie; `DATABASE_URL`, `MAILER_*` and
+- **Environment.** No new variables. `PORT` comes from stackctl; `DATABASE_URL`, `MAILER_*` and
   `BW_*` are the ones in use today.
 
 ## Documentation
@@ -341,7 +341,7 @@ passed through constructors, as in `tx-payees`.
 Then against the real thing:
 
 1. `pnpm -C projects/scrape-txs run typecheck` and `test`.
-2. Boot under devtooie; `GET /status/health`; read a real log line.
+2. Boot under stackctl; `GET /status/health`; read a real log line.
 3. `POST /scrape/nope` → `400` in nestjs-zod's format (the proof for the peer-range risk).
 4. Three real `dryRun` scrapes, one per bank, posted at the same time and each followed to
    `succeeded` with the `GET`. They log into the banks and write nothing to the database; a failure
@@ -401,7 +401,7 @@ could not be opened" (one alert, every run failed) from "this bank's item is bro
 **`startBatch` also returns `done`**, a promise that settles when every started run has ended. The
 scheduled tick awaits it; the endpoint ignores it.
 
-**The CLI dry runs after the Playwright upgrade** were run with `devtooie cmd -p scrape-txs -c start`
+**The CLI dry runs after the Playwright upgrade** were run with `stackctl cmd -p scrape-txs -c start`
 (the `--log-dir` option the docs described no longer exists), one bank at a time. All three passed
 headless on the first attempt, on Chromium 153, and September's row counts matched the database on
 every account.
@@ -409,5 +409,5 @@ every account.
 **What `nestjs-zod` needed on NestJS 12:** nothing beyond allowing its peer range. It was proven
 with a throwaway app before anything was built on it, and again on the real service.
 
-**Not done here:** the owner's running devtooie session was started before `scrape-txs` had a port,
+**Not done here:** the owner's running stackctl session was started before `scrape-txs` had a port,
 so it does not run the service; it picks it up the next time the session is started.

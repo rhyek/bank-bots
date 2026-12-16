@@ -1,5 +1,9 @@
 # payee.country — country of the paying entity
 
+> **The identification rules this document set down now live in the `tx-identify` skill**
+> (`.claude/skills/tx-identify/`), which is kept current and wins wherever the two differ. This
+> document is the record of the design and of the evidence at the time; it is not updated.
+
 **Date:** 2026-07-19
 **Status:** superseded on 2026-10-04 by `2026-10-04-owner-and-payee-location-design.md`; never implemented
 **Depends on:** `2026-07-19-tx-ai-matcher-design.md` (the AI tier writes this column)
