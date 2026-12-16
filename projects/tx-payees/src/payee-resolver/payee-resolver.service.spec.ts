@@ -539,6 +539,37 @@ test('a lookup that says nothing new writes nothing', async () => {
   );
 });
 
+test('a location set by hand is never looked up over', async () => {
+  // A charge at Miami's airport, placed there by hand: the days alone would say Guatemala City.
+  const hudson = addPayee(replica, 'Hudson News');
+  const id = addTx(replica, 'HUDSONNEWS  ST708        MIAMI', {
+    payeeId: hudson,
+    categoryId: 'c',
+    date: '2026-07-10',
+    country: 'US',
+    location: 'Miami, Florida',
+  });
+  const byHand = {
+    purchaseDate: '2026-07-08',
+    rule: 'by-hand',
+    country: 'US',
+    location: 'Miami, Florida',
+    final: true,
+  };
+  addResult(replica, id, 'location', byHand);
+
+  // Its payee has no kind yet, so this run also asks about it and relocates its transactions.
+  await run(id);
+
+  assert.equal(payeeLocation.state.calls.length, 1, 'the payee was still looked up');
+  assert.deepEqual(
+    results(id, 'location').map((r) => r.data),
+    [byHand],
+  );
+  assert.equal(txRow(id).country, 'US');
+  assert.equal(txRow(id).location, 'Miami, Florida');
+});
+
 test('a location failure never costs a transaction its payee', async () => {
   const known = addPayee(replica, 'La Torre', { locationKind: 'chain', country: 'GT' });
   addTx(replica, LA_TORRE, { payeeId: known, categoryId: 'groceries', date: '2026-06-01' });

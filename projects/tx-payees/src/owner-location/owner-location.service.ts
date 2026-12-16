@@ -273,15 +273,24 @@ export class OwnerLocationService {
     }
   }
 
-  /** The country a description's own place field names, or null when it names none we know. */
-  private async describedCountry(description: string): Promise<string | null> {
-    const place = placeField(description);
-    if (!place) {
-      return null;
+  /**
+   * The country a description's own place field names, and the city when it names one; nulls when
+   * it names nothing we know (or a field that is not a place).
+   */
+  private async described(
+    description: string,
+  ): Promise<{ country: string | null; place: string | null }> {
+    const field = placeField(description);
+    if (!field) {
+      return { country: null, place: null };
     }
-    return place.shape === 'country'
-      ? place.value
-      : ((await this.knownPlaces()).get(place.value)?.country ?? null);
+    if (field.shape === 'country') {
+      return { country: field.value, place: null };
+    }
+    const entry = (await this.knownPlaces()).get(field.value);
+    return entry?.country
+      ? { country: entry.country, place: entry.place }
+      : { country: null, place: null };
   }
 
   private async window(txDate: string): Promise<Map<string, ResolvedDay>> {
@@ -297,11 +306,13 @@ export class OwnerLocationService {
     tx: { date: string; description: string },
     payeePlace: PayeePlace | null,
   ): Promise<TxLocation> {
+    const described = await this.described(tx.description);
     return locateTx(
       tx.date,
       payeePlace,
       await this.window(tx.date),
-      await this.describedCountry(tx.description),
+      described.country,
+      described.place,
     );
   }
 

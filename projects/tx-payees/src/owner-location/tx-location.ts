@@ -11,9 +11,27 @@ export const POSTING_LAG_DAYS = 2;
 export type LocationRule =
   | 'single-country'
   | 'description-country'
+  | 'travel-day'
   | 'payee-country'
   | 'posting-lag'
   | 'none';
+
+const LOOKUP_RULES: ReadonlySet<string> = new Set<LocationRule>([
+  'single-country',
+  'description-country',
+  'travel-day',
+  'payee-country',
+  'posting-lag',
+  'none',
+]);
+
+/**
+ * A `location` row this lookup did not write: someone set the place by hand (the skill's rule
+ * name is `by-hand`). The lookup never writes over one, or a sweep would undo the correction.
+ */
+export function isSetByHand(location: { rule?: unknown } | null): boolean {
+  return location !== null && !LOOKUP_RULES.has(String(location.rule));
+}
 
 /** Where the owner was when a purchase happened: `matcher_result.data` of a `location` row. */
 export interface TxLocation {
@@ -58,23 +76,32 @@ function nearest(days: ResolvedDay[], target: string): ResolvedDay | undefined {
  *    that the payee's. The description comes first because it is about this purchase: a global
  *    chain's payee has no country at all, and a payee's country only says where its branches
  *    have been so far.
+ *    When the description names a country no day of the window holds, and the window has a travel
+ *    day, the purchase was made in transit: a connection airport (Panama City on the way to Lima).
+ *    It is placed in that country on the travel day nearest the posting lag. A travel day is a day
+ *    followed by one in another country; it keeps the country he left, so on the way out it is the
+ *    last day at home and on the way back the last day away. This needs the description: a payee's
+ *    own country is not evidence enough to put the owner in a country no day holds (a hotel abroad
+ *    is paid ahead from home).
  * 3. Otherwise: two days before posting, the typical lag, or the nearest resolved day to that.
  * 4. No day in the window places the owner anywhere: null.
  *
- * Whichever rule picks the day, the place recorded is the day's — except at a `local` payee in the
- * country the lookup settled on. A local payee is one physical place, so the owner was there, and
- * its own place ("Juan Santamaría airport, Alajuela") is more exact than where the day as a whole
- * resolved ("San José").
+ * The place recorded, most exact first: a `local` payee's own place when it is in the country the
+ * lookup settled on (a local payee is one physical place, so the owner was there: "Juan Santamaría
+ * airport, Alajuela", not the day's "San José"); then, when the description decided the country,
+ * the city it names (`describedPlace`: "Miami" on the way home from New York), unless the day's
+ * place already lies within it ("Las Catalinas, Guanacaste" for a GUANA field); then the day's.
  *
- * `describedCountry` is what the description's place field stands for, when it has one. It is
- * ignored unless the payee is a physical business: on an online charge the same field holds a
- * billing office or the merchant's home town.
+ * `describedCountry` / `describedPlace` are what the description's place field stands for, when it
+ * has one. They are ignored unless the payee is a physical business: on an online charge the same
+ * field holds a billing office or the merchant's home town.
  */
 export function locateTx(
   txDate: string,
   payee: PayeePlace | null,
   days: ReadonlyMap<string, ResolvedDay>,
   describedCountry: string | null = null,
+  describedPlace: string | null = null,
 ): TxLocation {
   const window = windowDates(txDate, WINDOW_DAYS);
   const resolved = window.flatMap((date) => days.get(date) ?? []);
@@ -85,16 +112,28 @@ export function locateTx(
   }
 
   const target = addDays(txDate, -POSTING_LAG_DAYS);
-  const pick = (day: ResolvedDay, rule: LocationRule): TxLocation => ({
-    purchaseDate: day.date,
-    rule,
-    country: day.country,
-    location:
-      payee?.locationKind === 'local' && payee.location && payee.country === day.country
-        ? payee.location
-        : day.location,
-    final,
-  });
+  const pick = (day: ResolvedDay, rule: LocationRule, country = day.country): TxLocation => {
+    const described = rule === 'description-country' || rule === 'travel-day';
+    // A day already placed inside the described city is more exact ("Las Catalinas, Guanacaste"
+    // for a GUANA field), so the city only replaces a day placed somewhere else.
+    const within =
+      describedPlace !== null &&
+      day.location?.toLowerCase().includes(describedPlace.toLowerCase()) === true;
+    const own = payee?.locationKind === 'local' && payee.location && payee.country === country;
+    return {
+      purchaseDate: day.date,
+      rule,
+      country,
+      location: own
+        ? payee.location!
+        : described && describedPlace && !within
+          ? describedPlace
+          : rule === 'travel-day'
+            ? null
+            : day.location,
+      final,
+    };
+  };
 
   const countries = new Set(placed.map((day) => day.country));
   if (countries.size === 1) {
@@ -106,6 +145,13 @@ export function locateTx(
     const lastDayIn = (country: string) => placed.filter((day) => day.country === country).at(-1)!;
     if (describedCountry && countries.has(describedCountry)) {
       return pick(lastDayIn(describedCountry), 'description-country');
+    }
+    const travelDays = placed.filter((day) => {
+      const next = days.get(addDays(day.date, 1));
+      return next?.country != null && next.country !== day.country && window.includes(next.date);
+    });
+    if (describedCountry && travelDays.length > 0) {
+      return pick(nearest(travelDays, target)!, 'travel-day', describedCountry);
     }
     if (payee.country && countries.has(payee.country)) {
       return pick(lastDayIn(payee.country), 'payee-country');

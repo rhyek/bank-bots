@@ -392,7 +392,9 @@ test('locate: a purchase at a global chain is placed by the town its own descrip
   const complete = resolver.answer;
   resolver.answer = (run) =>
     complete(run).map((a) =>
-      a.date >= '2026-04-18' ? { ...a, country: 'CR', location: 'San José' } : a,
+      a.date >= '2026-04-18'
+        ? { ...a, country: 'CR', location: 'San José' }
+        : { ...a, location: 'Mixco' },
     );
   await service.ensureDays(range('2026-04-14', '2026-04-23'));
   await service.ensurePlaces([SUBWAY]);
@@ -403,6 +405,7 @@ test('locate: a purchase at a global chain is placed by the town its own descrip
   assert.equal(chain.rule, 'description-country');
   assert.equal(chain.country, 'GT');
   assert.equal(chain.purchaseDate, '2026-04-17');
+  assert.equal(chain.location, 'Guatemala City', "the description's city, from place_field");
 
   // A trailing country code needs no lookup.
   const coded = await service.locate(

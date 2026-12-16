@@ -5,7 +5,12 @@ import PQueue from 'p-queue';
 import { AppEvents } from '~/events/app-events';
 import { windowDates } from '~/location/location-day';
 import { OwnerLocationService } from '~/owner-location/owner-location.service';
-import { WINDOW_DAYS, sameTxLocation, type TxLocation } from '~/owner-location/tx-location';
+import {
+  WINDOW_DAYS,
+  isSetByHand,
+  sameTxLocation,
+  type TxLocation,
+} from '~/owner-location/tx-location';
 import { PayeeLocationService } from '~/payee-location/payee-location.service';
 import { isPrivateCounterparty } from '~/payee-resolver/ai/counterparty-evidence';
 import { lastLocation, selectBacklog, selectEvidenceWork } from '~/payee-resolver/backlog';
@@ -825,14 +830,17 @@ export class PayeeResolver implements OnModuleInit, OnModuleDestroy {
 
   /**
    * Look a transaction's location up and write it when the lookup says something new: a different
-   * place, or the same place now final.
+   * place, or the same place now final. A location set by hand is kept as it is and returned.
    */
   private async lookUp(
     tx: TxRow,
     txPayee: { locationKind: string | null; country: string | null } | null,
   ): Promise<TxLocation> {
-    const location = await this.ownerLocation.locate(tx, txPayee);
     const last = lastLocation(this.replica, tx.id);
+    if (last && isSetByHand(last)) {
+      return last;
+    }
+    const location = await this.ownerLocation.locate(tx, txPayee);
     if (last && sameTxLocation(last, location)) {
       return location;
     }

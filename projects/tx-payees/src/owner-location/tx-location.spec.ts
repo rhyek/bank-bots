@@ -113,10 +113,99 @@ test("locateTx rule 2: the country the description names comes before the payee'
   assert.equal(abroad.country, 'CR');
 });
 
-test("locateTx rule 2: a described country the owner was not in falls back to the payee's", () => {
-  const out = locateTx('2026-09-23', { locationKind: 'local', country: 'CR' }, trip, 'PA');
+test("locateTx rule 2: a described country the owner was not in, with no travel day, falls back to the payee's", () => {
+  // Costa Rica, then two unknown days, then Guatemala: no two days in a row say he moved.
+  const gap = days(
+    ...stretch('2026-09-14', '2026-09-19', 'CR', 'San José'),
+    ['2026-09-20', null],
+    ['2026-09-21', null],
+    ['2026-09-22', 'GT', 'Guatemala City'],
+    ['2026-09-23', 'GT', 'Guatemala City'],
+  );
+  const out = locateTx('2026-09-23', { locationKind: 'local', country: 'CR' }, gap, 'PA');
   assert.equal(out.rule, 'payee-country');
   assert.equal(out.country, 'CR');
+});
+
+// The New York trip: out through Miami on 10-27 (a travel day keeps the country he left), back
+// through Miami on 11-03. HUDSONNEWS ST708 MIAMI posted on 11-05.
+const newYork = days(
+  ['2026-10-27', 'GT', 'Guatemala City'],
+  ...stretch('2026-10-28', '2026-11-03', 'US', 'New York'),
+  ['2026-11-04', 'GT', 'Guatemala City'],
+  ['2026-11-05', 'GT', 'Guatemala City'],
+);
+
+test("locateTx rule 2: when the description decides the country, its city is recorded, not the day's", () => {
+  const hudson = { locationKind: 'chain', country: 'US' };
+  assert.deepEqual(locateTx('2026-11-05', hudson, newYork, 'US', 'Miami'), {
+    purchaseDate: '2026-11-03',
+    rule: 'description-country',
+    country: 'US',
+    location: 'Miami',
+    final: true,
+  });
+  // A day already placed inside the described city keeps its more exact place.
+  const inside = days(
+    ['2026-10-27', 'GT', 'Guatemala City'],
+    ...stretch('2026-10-28', '2026-11-03', 'US', 'Wynwood, Miami'),
+    ['2026-11-04', 'GT', 'Guatemala City'],
+    ['2026-11-05', 'GT', 'Guatemala City'],
+  );
+  assert.equal(locateTx('2026-11-05', hudson, inside, 'US', 'Miami').location, 'Wynwood, Miami');
+  // A field that names no city (a country code) leaves the day's place.
+  assert.equal(locateTx('2026-11-05', hudson, newYork, 'US', null).location, 'New York');
+  // The payee's country deciding is not the description deciding.
+  assert.equal(locateTx('2026-11-05', hudson, newYork, null, 'Miami').location, 'New York');
+  // A local payee's own place is more exact still.
+  const shop = { locationKind: 'local', country: 'US', location: 'Miami International Airport' };
+  assert.equal(
+    locateTx('2026-11-05', shop, newYork, 'US', 'Miami').location,
+    'Miami International Airport',
+  );
+});
+
+// To Lima through Panama City on 10-04, back on 10-12: Panama holds no day of its own.
+const lima = days(
+  ...stretch('2026-09-28', '2026-10-04', 'GT', 'Guatemala City'),
+  ...stretch('2026-10-05', '2026-10-12', 'PE', 'Lima'),
+  ...stretch('2026-10-13', '2026-10-16', 'GT', 'Guatemala City'),
+);
+
+test('locateTx travel-day: a connection country no day holds is placed on the travel day', () => {
+  // A chain filed in Guatemala, at a branch in Panama City's airport, posted three days later.
+  const chain = { locationKind: 'chain', country: 'GT' };
+  assert.deepEqual(locateTx('2026-10-07', chain, lima, 'PA', 'Panama City'), {
+    purchaseDate: '2026-10-04',
+    rule: 'travel-day',
+    country: 'PA',
+    location: 'Panama City',
+    final: true,
+  });
+  // On the way back, the travel day is the last day in Peru.
+  const back = locateTx('2026-10-15', chain, lima, 'PA', 'Panama City');
+  assert.equal(back.rule, 'travel-day');
+  assert.equal(back.purchaseDate, '2026-10-12');
+  // A local payee there keeps its own place.
+  const shop = { locationKind: 'local', country: 'PA', location: 'Tocumen airport, Panama City' };
+  assert.equal(locateTx('2026-10-07', shop, lima, 'PA', 'Panama City').location, shop.location);
+});
+
+test('locateTx travel-day: of two travel days, the one nearest the posting lag', () => {
+  // Posted on 10-13: the window holds both the 10-04 and the 10-12 travel day.
+  const out = locateTx('2026-10-13', { locationKind: 'chain', country: null }, lima, 'PA', null);
+  assert.equal(out.purchaseDate, '2026-10-12');
+  assert.equal(out.location, null, 'no city named and no day of its own: no place');
+});
+
+test('locateTx travel-day: only for a physical business, and only from the description', () => {
+  for (const payee of [{ locationKind: 'remote', country: 'PA' }, null]) {
+    assert.equal(locateTx('2026-10-07', payee, lima, 'PA', 'Panama City').rule, 'posting-lag');
+  }
+  // A local payee filed in Panama, with no place in its description: not placed in Panama.
+  const out = locateTx('2026-10-07', { locationKind: 'local', country: 'PA' }, lima);
+  assert.equal(out.rule, 'posting-lag');
+  assert.equal(out.country, 'PE');
 });
 
 test('locateTx rule 2: a chain with no country and no described one goes by the posting lag', () => {

@@ -507,7 +507,13 @@ country. So the purchase lies somewhere in the ten days ending on the transactio
 2. **Several countries, and the payee is `local` or `chain`** (so the owner had to be at the
    branch): the latest day on which the owner was in the branch's country. That country is the one
    the transaction's own description names (`rule: description-country`), and failing that the
-   payee's (`rule: payee-country`).
+   payee's (`rule: payee-country`). When the description names a country that **no day of the
+   window holds**, and the window has a **travel day** (a day followed by one in another country),
+   the purchase was made in transit, at a connection airport: it is placed in the described
+   country on the travel day nearest the posting lag (`rule: travel-day`). A travel day keeps the
+   country the owner left, so on the way out it is the last day at home. Only the description
+   can do this; a payee's own country cannot put the owner in a country no day holds (a hotel
+   abroad is paid ahead from home).
 3. **Otherwise**: two days before posting, or the nearest resolved day to that. `rule: posting-lag`
 4. **No day places the owner anywhere**: null. `rule: none`
 
@@ -524,14 +530,23 @@ a Guatemalan chain because the owner's three charges were. The description is ig
 payee is a physical business — on an online charge the same field holds a billing office or the
 merchant's home town.
 
-**The place is the day's, except at a `local` payee.** Whichever rule picks the day, the lookup
-records that day's place — unless the payee is `local` and in the country the lookup settled on.
-A local payee is one physical place, so the owner was there, and its own place ("Juan Santamaría
-airport, Alajuela") is more exact than where the day as a whole resolved ("San José").
+**The place recorded, most exact first.** A `local` payee's own place, when it is in the country
+the lookup settled on: a local payee is one physical place, so the owner was there, and its own
+place ("Juan Santamaría airport, Alajuela") is more exact than where the day as a whole resolved
+("San José"). Then, when the description decided the country (`description-country`,
+`travel-day`), the city its field names: a Miami airport shop on the way home from New York is
+"Miami", not the day's "New York", unless the day's place already lies within that city
+("Las Catalinas, Guanacaste" for a `GUANA` field). Otherwise the day's place (none, on a travel day whose
+description names only a country).
 
 The result is written to `bank_tx` and appended to `matcher_result` as a `location` row. It is
 `final` only when all ten days are resolved for good; a non-final lookup is redone by a later sweep,
 and a lookup that says nothing new writes nothing.
+
+**A location set by hand is never looked up over** (`isSetByHand`). A `location` row whose `rule`
+is not one of the lookup's own (`by-hand`, by the `tx-identify` skill's convention) is kept as it
+is: without this, the next time the transaction was processed, or its payee relocated, the lookup
+would put the purchase back where the days alone say. To hand it back to the lookup, delete the row.
 
 **Where a payee is (`payee-location/`).** `PayeeLocationService.resolve` runs for a payee whose
 `location_kind` is NULL — whichever tier matched the transaction, and right after the AI tier

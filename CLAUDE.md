@@ -213,8 +213,9 @@ Re-ask one with `DELETE FROM matcher_result WHERE bank_tx_id = '<uuid>' AND type
 
 It also holds **`type = 'location'`** rows: one per lookup of where the owner was for a transaction,
 with `data = { purchaseDate, rule, country, location, final }`. `rule` is which lookup rule decided
-it (`single-country`, `description-country`, `payee-country`, `posting-lag`, `none`); `final` is false while any day the
-lookup rests on could still change, and such a transaction is looked up again on a later sweep.
+it (`single-country`, `description-country`, `travel-day`, `payee-country`, `posting-lag`, `none`); `final` is false while any day the
+lookup rests on could still change, and such a transaction is looked up again on a later sweep. A row
+with any other `rule` (`by-hand`) was set by hand, and no lookup writes over it.
 
 And **`type = 'transfer'`** rows: one per side of a transfer `tx-payees` marked, with
 `data = { rule, partnerTxId }`: the transfer rule that recognised it, and the other side's row when
