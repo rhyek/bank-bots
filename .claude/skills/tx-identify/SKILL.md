@@ -65,10 +65,12 @@ Assign when one of these holds, and say which in `--evidence`:
 1. The bank's own record of the transfer (`bank_tx_detail`) names the counterparty.
 2. The owner already uses a payee for that same counterparty account or that same description.
 3. The owner's own transfer receipt, for that authorization or reference number, names who was paid.
-4. The owner's own messages name the person and say what the money was.
-5. The owner tells you, in the conversation.
+4. A receipt, order confirmation or booking for this charge names the merchant, and its date and
+   amount match the row.
+5. The owner's own messages name the person and say what the money was.
+6. The owner tells you, in the conversation.
 
-A refund is settled by the same five, applied to the link with its charge (see below).
+A refund is settled by the same six, applied to the link with its charge (see below).
 
 Not enough: a merchant-looking description you recognise, a name that resembles a contact, an
 amount that matches something, a web search result for a truncated name. tx-payees' agent has a
@@ -114,10 +116,31 @@ sender is the merchant, or a message says that refund is coming. An equal amount
 4. **The owner's messages around the date**, by the name in the description or the detail
    (`find_contact`, then `read_history` for a few days). A deposit slip someone sent him, a
    request for payment with account details, a booking: each names a counterparty.
-5. **A card purchase the bank asked him to confirm**: the bank's message names the merchant.
-6. **The web**, for a business only, and only to learn what a named business is.
+5. **A receipt or confirmation for a card charge.** Merchants email order confirmations,
+   receipts and electronic invoices (an online order, a ride, a delivery, a subscription renewal);
+   the bank sends a message asking him to confirm a purchase; he sometimes photographs a paper
+   receipt or forwards one. Each names the merchant.
+   - Search the merchant's name as the line shows it, or its most distinctive word, from three
+     days before the row's date to the date itself: the bank's date is the posting date.
+   - **Search his mailbox too.** personal_correspondence holds only email threads with an address
+     saved on a contact, so a merchant's email is rarely there, and an empty result proves
+     nothing. Use the Gmail connector (`search_threads`, with a query like
+     `"<merchant>" after:YYYY/MM/DD before:YYYY/MM/DD`; then `get_thread` on a hit).
+   - It is this row's receipt when the merchant, the date and the amount all match. A receipt in
+     another currency matches when its total at about that day's rate gives the row's amount (the
+     card's conversion adds a few percent); a receipt in the row's own currency must match to the
+     cent.
+6. **Travel bookings.** Flights, hotels, rentals and car hires come with confirmation emails
+   (sometimes a PDF in a chat). Search Gmail for the airline, hotel or platform the line names, or
+   for the booking around the trip, in a date window. A booking does two things:
+   - **Identifies a charge** on an airline, hotel or travel-agency line, by its date and amount. A
+     flight or a prepaid stay is charged when booked, often weeks before the trip; a hotel may
+     charge at check-out; a deposit and the balance can be two rows. Category Travel.
+   - **Gives a trip's dates**: the days he flew, the airports he connected through, check-in and
+     check-out. See "A trip" under Location.
+7. **The web**, for a business only, and only to learn what a named business is.
 
-If the correspondence tools are not available, skip those sources and say so.
+If the correspondence or Gmail tools are not available, skip those sources and say so.
 
 ## Reading a statement line
 
@@ -261,9 +284,13 @@ to pay.
 - **Not a place at all** stays `unknown`: cash, interest, fees, taxes, catch-all payees.
 - **The bank's date is the posting date.** A purchase usually happened 0-3 days earlier. Charges
   from a place keep posting for days after the owner left it; that is not evidence he was still there.
-- **A trip:** get its dates from the owner's messages (the day he says he flies, a delay, the day
-  he is back), not from the charges. Airports he connected through are their own city: a charge
-  whose description names it was made there, on the travel day.
+- **A trip:** get its dates from his flight and hotel confirmations (in his mailbox: see "Travel
+  bookings" above) and his messages (the day he says he flies, a delay, the day he is back), not
+  from the charges. A booking says what was planned: a later message or a change email about a
+  delay, a cancelled flight or an extra night wins. Airports he connected through are their own
+  city, and a day holds one country, so tx-payees places such a charge on the travel day by its
+  description (`rule: travel-day`): only for a payee it knows is a physical business, and only when
+  the description names the place. A charge it cannot place that way, you place by hand (below).
 - **To correct a day**, update its `owner_day_location` row: the country and place, `basis`
   `inferred`, `confidence` `high`, `provisional` false (a provisional day is resolved again and
   would lose the fix), the old reason kept in `data` with yours added. Then delete the `location`
@@ -271,6 +298,11 @@ to pay.
   inclusive, and run a sweep (`POST /payee-resolver/sweep` on tx-payees' port, from
   `pnpm -s stackctl --profile development show-config`). Each is looked up again; a purchase whose
   own description names a city or country is still placed there.
+- **To place one transaction by hand** (an airport shop with no payee, a purchase the days cannot
+  explain), on the owner's word: set `bank_tx.country` / `location` and add a `location` row with
+  `data = { purchaseDate, rule: 'by-hand', country, location, final: true, note }`, `note` saying
+  why and on whose word. A row whose rule is not one of the lookup's own is never looked up over;
+  deleting it hands the transaction back to the lookup.
 - **To have a payee looked up again**, set its `location_kind` back to NULL. To set it yourself on
   evidence, write the kind and country and a `payee_location_result` row saying why.
 - **The tracker.** tx-payees reads the owner's location tracker for each day; a day with no points
@@ -291,7 +323,7 @@ to pay.
 
 For each assignment: date, description, amount, payee, category, and the evidence in a few words.
 For each transaction left: what is missing, what you found, and why it was not enough. Say what you
-could not check (correspondence unavailable, tracker silent).
+could not check (correspondence or Gmail unavailable, tracker silent).
 
 ## Mistakes this skill exists to prevent
 
@@ -303,6 +335,7 @@ could not check (correspondence unavailable, tracker silent).
 | Filing a rent or a trainer paid by transfer as a place he visits          | `remote`, in the country of the account paid                                                                       |
 | Pairing two equal amounts a day apart as a transfer                       | Only the bank's record or the owner proves a transfer                                                              |
 | A wide correspondence search                                              | One number, one source, a date window                                                                              |
+| Reading an empty correspondence search as "there is no receipt"           | A merchant's email is rarely in it; search Gmail too                                                               |
 | Changing example numbers or the owner's data to tidy them                 | Ask first; leave them byte for byte                                                                                |
 | Telling the owner his balance or history is wrong from the database alone | The bank's own page decides; compare `SUM(amount_cents)` with the bank's balance before calling a flow unexplained |
 | Writing a payee by SQL with no verdict row                                | Use the script; it records why                                                                                     |

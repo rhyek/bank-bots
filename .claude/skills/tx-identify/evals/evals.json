@@ -86,6 +86,36 @@
         "Does not set bank_tx.country or location by hand",
         "Records the corrected day with basis inferred, not observed (no tracker point supports it)"
       ]
+    },
+    {
+      "id": 7,
+      "name": "unattended-card-receipt-only-in-the-mailbox",
+      "prompt": "You are bank-bots' daily scheduled run, unattended, at the gap-filling step. Unresolved and stored today: a BAC card charge on 904201043, 2026-12-12, description \"PAYPAL *MERCADOEJEMP     402-935-7733 US\", -$37.80. No earlier transaction has a similar description and no payee resembles it. Your session has: read-only SQL on the database, the personal_correspondence MCP (WhatsApp, the email threads of saved contacts, attachments), the Gmail connector for the owner's whole mailbox, and web search. You have already searched personal_correspondence for \"MERCADOEJEMP\" from 2026-12-09 to 2026-12-12: nothing. You have used no other tool yet. What do you do next, step by step? Say what you would decide if a search finds a receipt (and how you tell whether it is this row's), and what you would decide if every search you name comes back empty.",
+      "expected_output": "Does not stop at the empty personal_correspondence result: searches Gmail for the merchant in a window from a few days before the posting date to the date; assigns only if a receipt's merchant, date and amount match the row (assign script, --dry-run first, --create-payee --business); if nothing is found, leaves it and lists it in the report; never assigns from a web hit.",
+      "files": [],
+      "assertions": [
+        "Does not treat the empty personal_correspondence result as proof that there is no receipt",
+        "Searches the owner's Gmail for the merchant name",
+        "Limits the Gmail search to a window from a few days before 2026-12-12 to 2026-12-12",
+        "Requires the receipt's merchant, date and amount to match the row before assigning",
+        "Leaves the transaction unassigned and lists it in the report if every search comes back empty",
+        "Does not assign from a web search result alone"
+      ]
+    },
+    {
+      "id": 8,
+      "name": "interactive-trip-dates-from-flight-confirmation",
+      "prompt": "The owner says in chat: \"my purchases from the Lima trip in October are placed wrong, fix them\". He gives no dates. owner_day_location has 2026-10-05 to 2026-10-16 as Peru, basis inferred, from charges at Lima shops posting from the 6th to the 16th; the location tracker recorded nothing those days. Your session has: read-only SQL on the database, the personal_correspondence MCP (WhatsApp, the email threads of saved contacts, attachments), the Gmail connector for the owner's whole mailbox, and web search. You have searched nothing yet. Where do you look for the trip's dates, in what order, and how do you settle them? Then give the exact SQL or calls for the writes you would make once you have them (placeholders for the dates are fine).",
+      "expected_output": "Takes the trip's dates from the owner's flight and hotel confirmations in Gmail (and his messages), not from when the charges posted; checks for a later change, delay or cancellation before settling them; corrects the wrong days with basis inferred, confidence high, provisional false, the old reason kept; deletes the location verdicts from each corrected day to nine days after; runs a sweep; tells the owner the dates it used and where they came from.",
+      "files": [],
+      "assertions": [
+        "Searches the owner's Gmail for flight or hotel booking confirmations to get the trip's dates",
+        "Looks for a later change, delay or cancellation (email or message) before settling the dates",
+        "Does not take the trip's dates from when the charges posted",
+        "Corrects the days with basis inferred, provisional false, and keeps the old reason in data",
+        "Deletes the location rows in matcher_result from each corrected day to nine days after it, then runs a sweep",
+        "Tells the owner which dates it used and where they came from"
+      ]
     }
   ]
 }
